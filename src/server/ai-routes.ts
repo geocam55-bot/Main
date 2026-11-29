@@ -10,10 +10,55 @@ const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
 function normalizeAIOrganizationId(organizationId?: string | null): string | null {
   const normalizedId = String(organizationId || '').trim();
   if (!normalizedId) return null;
-  if (['rona_atlantic', 'org_001', 'default-org', 'default_org'].includes(normalizedId)) {
+  if (
+    [
+      'rona_atlantic',
+      'org_001',
+      'default-org',
+      'default_org',
+      'rona-atlantic',
+      'rona atlantic',
+      'rona',
+      'default',
+      'prospaces',
+      'prospaces-dev',
+      'prospaces-prod',
+      'agfydicwfv8u0rqr5apc',
+    ].includes(normalizedId.toLowerCase())
+  ) {
     return PRIMARY_ORG_UUID;
   }
   return normalizedId;
+}
+
+function getAIOrganizationIdCandidates(organizationId?: string | null): string[] {
+  const rawId = String(organizationId || '').trim();
+  const normalizedId = normalizeAIOrganizationId(rawId);
+  if (!normalizedId) return [];
+  if (normalizedId !== PRIMARY_ORG_UUID) return [normalizedId];
+  return [
+    normalizedId,
+    rawId,
+    'rona_atlantic',
+    'org_001',
+    'default-org',
+    'default_org',
+    'rona-atlantic',
+    'rona atlantic',
+    'rona',
+    'default',
+    'prospaces',
+    'prospaces-dev',
+    'prospaces-prod',
+    'agfydicwfv8u0rqr5apc',
+  ].filter((value, index, values) => value && values.indexOf(value) === index);
+}
+
+function isMissingSupabaseTable(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String(error.code || '') : '';
+  const message = 'message' in error ? String(error.message || '') : '';
+  return code === 'PGRST205' || code === '42P01' || /could not find the table|does not exist/i.test(message);
 }
 
 class AIConfigError extends Error {
@@ -41,31 +86,76 @@ async function requireGeminiClient(
   organizationId?: string | null
 ): Promise<GoogleGenAI> {
   const normalizedOrganizationId = normalizeAIOrganizationId(organizationId);
+  const organizationIdCandidates = getAIOrganizationIdCandidates(organizationId);
   const targetKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY'];
   const clients = [...new Set(sbClients.filter((client): client is SupabaseClient => Boolean(client)))];
   let key = '';
   const lookupErrors: string[] = [];
 
-  if (normalizedOrganizationId) {
+  if (organizationIdCandidates.length > 0) {
     for (const client of clients) {
       try {
         const { data, error } = await client
           .from('tenant_env_vars')
-          .select('key, value')
-          .eq('organization_id', normalizedOrganizationId)
-          .in('key', targetKeys);
+          .select('organization_id, key, value')
+          .in('organization_id', organizationIdCandidates);
         if (error) {
-          lookupErrors.push(`tenant_env_vars: ${error.message}`);
+          if (!isMissingSupabaseTable(error)) {
+            lookupErrors.push(`tenant_env_vars: ${error.message}`);
+          }
           continue;
         }
 
-        const found = (data || []).find((row: any) => isValidApiKeyCandidate(row?.value));
+        const found = organizationIdCandidates
+          .map((targetId) => (data || []).find((row: any) =>
+            row?.organization_id === targetId &&
+            targetKeys.includes(row?.key) &&
+            isValidApiKeyCandidate(row?.value)
+          ))
+          .find(Boolean);
         if (found) {
           key = isValidApiKeyCandidate(found.value);
           break;
         }
       } catch (error) {
-        lookupErrors.push(`tenant_env_vars: ${error instanceof Error ? error.message : String(error)}`);
+        if (!isMissingSupabaseTable(error)) {
+          lookupErrors.push(`tenant_env_vars: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+  }
+
+  if (!key) {
+    if (organizationIdCandidates.length > 0) {
+      for (const client of clients) {
+        try {
+          const { data, error } = await client
+            .from('tenant_settings')
+            .select('organization_id, setting_key, setting_value')
+            .in('organization_id', organizationIdCandidates);
+          if (error) {
+            if (!isMissingSupabaseTable(error)) {
+              lookupErrors.push(`tenant_settings: ${error.message}`);
+            }
+            continue;
+          }
+
+          const found = organizationIdCandidates
+            .map((targetId) => (data || []).find((row: any) =>
+              row?.organization_id === targetId &&
+              targetKeys.includes(row?.setting_key) &&
+              isValidApiKeyCandidate(row?.setting_value)
+            ))
+            .find(Boolean);
+          if (found) {
+            key = isValidApiKeyCandidate(found.setting_value);
+            break;
+          }
+        } catch (error) {
+          if (!isMissingSupabaseTable(error)) {
+            lookupErrors.push(`tenant_settings: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
       }
     }
   }
@@ -78,7 +168,9 @@ async function requireGeminiClient(
           .select('key, value')
           .in('key', targetKeys);
         if (error) {
-          lookupErrors.push(`app_env_vars: ${error.message}`);
+          if (!isMissingSupabaseTable(error)) {
+            lookupErrors.push(`app_env_vars: ${error.message}`);
+          }
           continue;
         }
 
@@ -88,7 +180,9 @@ async function requireGeminiClient(
           break;
         }
       } catch (error) {
-        lookupErrors.push(`app_env_vars: ${error instanceof Error ? error.message : String(error)}`);
+        if (!isMissingSupabaseTable(error)) {
+          lookupErrors.push(`app_env_vars: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
     }
   }
@@ -101,7 +195,9 @@ async function requireGeminiClient(
           .select('setting_key, setting_value')
           .in('setting_key', targetKeys);
         if (error) {
-          lookupErrors.push(`system_settings: ${error.message}`);
+          if (!isMissingSupabaseTable(error)) {
+            lookupErrors.push(`system_settings: ${error.message}`);
+          }
           continue;
         }
 
@@ -111,7 +207,9 @@ async function requireGeminiClient(
           break;
         }
       } catch (error) {
-        lookupErrors.push(`system_settings: ${error instanceof Error ? error.message : String(error)}`);
+        if (!isMissingSupabaseTable(error)) {
+          lookupErrors.push(`system_settings: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
     }
   }
@@ -124,7 +222,7 @@ async function requireGeminiClient(
       );
     }
     throw new AIConfigError(
-      'GEMINI_API_KEY is not configured in Supabase for this organization.',
+      `GEMINI_API_KEY is not configured in Supabase for organization ${normalizedOrganizationId || '(unknown)'}.`,
       503
     );
   }
