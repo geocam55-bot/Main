@@ -5,6 +5,16 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 const AI_MODEL = 'gemini-4-hydrogen';
 const AI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 const AI_SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
+const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+
+function normalizeAIOrganizationId(organizationId?: string | null): string | null {
+  const normalizedId = String(organizationId || '').trim();
+  if (!normalizedId) return null;
+  if (['rona_atlantic', 'org_001', 'default-org', 'default_org'].includes(normalizedId)) {
+    return PRIMARY_ORG_UUID;
+  }
+  return normalizedId;
+}
 
 class AIConfigError extends Error {
   statusCode: number;
@@ -30,6 +40,7 @@ async function requireGeminiClient(
   sbClients: Array<SupabaseClient | null | undefined> = [],
   organizationId?: string | null
 ): Promise<GoogleGenAI> {
+  const normalizedOrganizationId = normalizeAIOrganizationId(organizationId);
   let key = isValidApiKeyCandidate(
     process.env.GEMINI_API_KEY || process.env.GOOGLE_GEMINI_API_KEY || process.env.GOOGLE_API_KEY
   );
@@ -66,12 +77,12 @@ async function requireGeminiClient(
         }
       } catch {}
 
-      if (organizationId && organizationId !== 'default-org') {
+      if (normalizedOrganizationId) {
         try {
           const { data: tenantVars } = await client
             .from('tenant_env_vars')
             .select('key, value')
-            .eq('organization_id', organizationId)
+            .eq('organization_id', normalizedOrganizationId)
             .in('key', targetKeys);
           const foundTenant = (tenantVars || []).find((row: any) => isValidApiKeyCandidate(row?.value));
           if (foundTenant) {
@@ -84,7 +95,7 @@ async function requireGeminiClient(
           const { data: tenantSettings } = await client
             .from('tenant_settings')
             .select('setting_key, setting_value')
-            .eq('organization_id', organizationId)
+            .eq('organization_id', normalizedOrganizationId)
             .in('setting_key', targetKeys);
           const foundTenantSetting = (tenantSettings || []).find((row: any) =>
             isValidApiKeyCandidate(row?.setting_value)
@@ -104,7 +115,7 @@ async function requireGeminiClient(
 
   if (!key) {
     throw new AIConfigError(
-      'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Super Admin > Settings > System Variables or Settings > Secrets.',
+      "GEMINI_API_KEY is not configured. Add it to this organization's Tenant Environment Variables or to Super Admin > Settings > System Variables.",
       503
     );
   }
