@@ -2,15 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   db: { from: vi.fn() },
+  authContext: null,
 }));
 
 vi.mock('../_lib/secureEnvHelper.js', () => ({
   applySecureEnvCorsAndMethodGuard: vi.fn(() => true),
-  authenticateSecureEnvCaller: vi.fn(async () => ({
-    dbClient: mocks.db,
-    adminClient: mocks.db,
-    error: null,
-  })),
+  authenticateSecureEnvCaller: vi.fn(async () => mocks.authContext),
   authorizeScopeAccess: vi.fn(() => ({ allowed: true, organizationId: null })),
   isMissingTableError: vi.fn(() => false),
   tryAutoProvisionTables: vi.fn(async () => false),
@@ -21,6 +18,11 @@ import handler from './list.js';
 describe('secure-env list API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.authContext = {
+      dbClient: mocks.db,
+      adminClient: mocks.db,
+      error: null,
+    };
   });
 
   it('falls back to system_settings when app_env_vars exists but is empty', async () => {
@@ -71,5 +73,31 @@ describe('secure-env list API', () => {
       }],
       source: 'system_settings',
     });
+  });
+
+  it('reports missing service-role configuration for custom app sessions', async () => {
+    mocks.authContext = {
+      ...mocks.authContext,
+      hasServiceRole: false,
+      isAppSession: true,
+    };
+    const res = {
+      body: null,
+      setHeader: vi.fn(),
+      status: vi.fn(function () {
+        return res;
+      }),
+      json: vi.fn(function (body) {
+        res.body = body;
+        return res;
+      }),
+    };
+
+    await handler({ method: 'GET', query: { scope: 'system' }, headers: {} }, res);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.body).toMatchObject({ success: false, vars: [] });
+    expect(res.body.error).toContain('SUPABASE_SERVICE_ROLE_KEY');
+    expect(mocks.db.from).not.toHaveBeenCalled();
   });
 });

@@ -27,6 +27,14 @@ export default async function handler(req, res) {
       return res.status(access.status).json({ success: false, error: access.error, vars: [] });
     }
 
+    if (scope === 'system' && authCtx.isAppSession && authCtx.hasServiceRole === false) {
+      return res.status(503).json({
+        success: false,
+        error: 'System variables are unavailable because the LIVE deployment is missing SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY). Configure it in the deployment environment and redeploy.',
+        vars: [],
+      });
+    }
+
     const { dbClient, adminClient } = authCtx;
     const client = dbClient || adminClient;
 

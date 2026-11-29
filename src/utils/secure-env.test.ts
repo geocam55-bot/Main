@@ -13,7 +13,7 @@ vi.mock('./server-headers', () => ({
   getServerHeaders: mocks.getServerHeaders,
 }));
 
-import { listAppEnv } from './secure-env';
+import { getLastSecureEnvError, listAppEnv } from './secure-env';
 
 function emptyAppEnvQuery() {
   return {
@@ -90,5 +90,41 @@ describe('listAppEnv', () => {
         updated_at: '2026-11-29T00:00:00Z',
       },
     ]);
+  });
+
+  it('preserves server access errors instead of showing an empty list as success', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        success: false,
+        error: 'System variables are unavailable because the LIVE deployment is missing SUPABASE_SERVICE_ROLE_KEY.',
+      }),
+    }));
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'app_env_vars') {
+        return {
+          select: () => ({
+            order: async () => ({ data: null, error: { message: 'permission denied' } }),
+          }),
+        };
+      }
+      if (table === 'system_settings') {
+        return {
+          select: async () => ({ data: null, error: { message: 'permission denied' } }),
+        };
+      }
+      if (table === 'kv_store_8405be07') {
+        return {
+          select: () => ({
+            like: async () => ({ data: null, error: { message: 'permission denied' } }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    });
+
+    await expect(listAppEnv()).resolves.toEqual([]);
+    expect(getLastSecureEnvError()).toContain('SUPABASE_SERVICE_ROLE_KEY');
   });
 });

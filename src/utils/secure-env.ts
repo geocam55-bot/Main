@@ -377,6 +377,7 @@ export async function setTenantEnv(organizationId: string, key: string, value: s
  */
 export async function listAppEnv(): Promise<AppEnvVar[]> {
   lastSecureEnvError = null;
+  let lookupError: string | null = null;
 
   // 1. Server API (Authoritative — handles RLS via service role & supports both Supabase JWT and HttpOnly/hs1 sessions)
   try {
@@ -386,11 +387,14 @@ export async function listAppEnv(): Promise<AppEnvVar[]> {
     if (resp.ok && json.success && Array.isArray(json.vars)) {
       const serverVars = json.vars.filter((v: any) => !String(v?.key || '').startsWith('__'));
       if (serverVars.length > 0) return serverVars;
+    } else if (!resp.ok) {
+      lookupError = json?.error || `Server returned status ${resp.status}`;
     }
     if (resp.status === 401 || resp.status === 403) {
-      lastSecureEnvError = json?.error || (resp.status === 401 ? 'Authentication required' : 'Permission denied');
+      lookupError = json?.error || (resp.status === 401 ? 'Authentication required' : 'Permission denied');
     }
   } catch (apiErr) {
+    lookupError = apiErr instanceof Error ? apiErr.message : 'Server list endpoint is unavailable';
     console.warn('[SecureEnv] Server listAppEnv failed, trying client fallback:', apiErr);
   }
 
@@ -403,6 +407,8 @@ export async function listAppEnv(): Promise<AppEnvVar[]> {
     let results: AppEnvVar[] = [];
     if (!error && Array.isArray(data)) {
       results = data.filter((v: any) => !String(v?.key || '').startsWith('__'));
+    } else if (error) {
+      lookupError ||= error.message;
     }
 
     if (results.length === 0) {
@@ -418,16 +424,21 @@ export async function listAppEnv(): Promise<AppEnvVar[]> {
               value: row.setting_value || '',
               updated_at: row.updated_at || undefined,
             }));
+        } else if (sysError) {
+          lookupError ||= sysError.message;
         }
-      } catch {}
+      } catch (err) {
+        lookupError ||= err instanceof Error ? err.message : 'Legacy system settings lookup failed';
+      }
     }
 
     // Also check kv_store_8405be07 for system_env_var:%
     try {
-      const { data: kvData } = await supabase
+      const { data: kvData, error: kvError } = await supabase
         .from('kv_store_8405be07')
         .select('key, value')
         .like('key', 'system_env_var:%');
+      if (kvError) lookupError ||= kvError.message;
       if (Array.isArray(kvData) && kvData.length > 0) {
         const existingKeys = new Set(results.map((v) => v.key));
         for (const row of kvData) {
@@ -438,14 +449,19 @@ export async function listAppEnv(): Promise<AppEnvVar[]> {
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      lookupError ||= err instanceof Error ? err.message : 'Legacy variable lookup failed';
+    }
 
     if (results.length > 0) {
       lastSecureEnvError = null;
       return results.sort((a, b) => a.key.localeCompare(b.key));
     }
-  } catch {}
+  } catch (err) {
+    lookupError ||= err instanceof Error ? err.message : 'Supabase variable lookup failed';
+  }
 
+  lastSecureEnvError = lookupError;
   return [];
 }
 

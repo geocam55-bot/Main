@@ -393,6 +393,7 @@ export async function authenticateSecureEnvCaller(req) {
         dbClient: adminClient,
         adminClient,
         hasServiceRole,
+        isAppSession: true,
       };
     }
   }

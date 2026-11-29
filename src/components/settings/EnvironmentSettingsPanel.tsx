@@ -135,6 +135,7 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
   const [superAdminClaimed, setSuperAdminClaimed] = useState<boolean>(true);
   const [canClaimSuperAdmin, setCanClaimSuperAdmin] = useState<boolean>(false);
   const [verifyError, setVerifyError] = useState<string>('');
+  const [loadError, setLoadError] = useState('');
 
   const orgId = organizationId || localStorage.getItem('currentOrgId') || '';
 
@@ -169,6 +170,7 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
     }
 
     setLoading(true);
+    setLoadError('');
     try {
       let data: (AppEnvVar | TenantEnvVar)[] = [];
       if (scope === 'tenant') {
@@ -177,7 +179,9 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
         data = await listAppEnv();
       }
       setVars(data);
-      if (getLastSecureEnvError()?.toLowerCase().includes('authentication required')) {
+      const error = getLastSecureEnvError();
+      setLoadError(error || '');
+      if (error?.toLowerCase().includes('authentication required')) {
         setNeedsSessionVerify(true);
         await checkServerSessionStatus();
       } else {
@@ -950,7 +954,7 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
           <div className="flex items-center justify-between">
             <CardTitle className="text-base flex items-center gap-2">
               <Database className="h-4 w-4 text-primary" />
-              Saved Organization Variables ({vars.length})
+              {scope === 'system' ? 'Saved System Variables' : 'Saved Organization Variables'} ({vars.length})
             </CardTitle>
           </div>
         </CardHeader>
@@ -971,8 +975,8 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-muted-foreground">
                       {scope === 'system'
-                        ? 'No system variables found.'
-                        : `No tenant variables found for organization ${orgId}.`}
+                        ? loadError || 'No system variables found.'
+                        : loadError || `No tenant variables found for organization ${orgId}.`}
                     </td>
                   </tr>
                 ) : (
