@@ -128,78 +128,60 @@ function isValidApiKeyCandidate(value) {
   return key;
 }
 
+function normalizeAIOrganizationId(organizationId) {
+  const normalizedId = String(organizationId || '').trim();
+  if (!normalizedId) return '';
+  if (
+    ['rona_atlantic', 'org_001', 'default-org', 'default_org'].includes(
+      normalizedId.toLowerCase()
+    )
+  ) {
+    return '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+  }
+  return normalizedId;
+}
+
 export async function requireGeminiClient(sbClients = [], organizationId = null) {
-  let key = isValidApiKeyCandidate(
-    process.env.GEMINI_API_KEY || process.env.GOOGLE_GEMINI_API_KEY || process.env.GOOGLE_API_KEY
-  );
+  const normalizedOrganizationId = normalizeAIOrganizationId(organizationId);
+  const targetKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY'];
+  const seen = new Set();
+  let key = '';
+  let lookupError = null;
 
-  if (!key) {
-    const targetKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY'];
-    const seen = new Set();
-
+  if (normalizedOrganizationId) {
     for (const client of sbClients) {
       if (!client || seen.has(client)) continue;
       seen.add(client);
 
       try {
-        const { data: appVars } = await client
-          .from('app_env_vars')
+        const { data, error } = await client
+          .from('tenant_env_vars')
           .select('key, value')
+          .eq('organization_id', normalizedOrganizationId)
           .in('key', targetKeys);
-        const foundApp = (appVars || []).find((row) => isValidApiKeyCandidate(row?.value));
-        if (foundApp) {
-          key = isValidApiKeyCandidate(foundApp.value);
+        if (error) {
+          lookupError = error;
+          continue;
+        }
+
+        const found = (data || []).find((row) => isValidApiKeyCandidate(row?.value));
+        if (found) {
+          key = isValidApiKeyCandidate(found.value);
           break;
         }
-      } catch {}
-
-      try {
-        const { data: sysVars } = await client
-          .from('system_settings')
-          .select('setting_key, setting_value')
-          .in('setting_key', targetKeys);
-        const foundSys = (sysVars || []).find((row) => isValidApiKeyCandidate(row?.setting_value));
-        if (foundSys) {
-          key = isValidApiKeyCandidate(foundSys.setting_value);
-          break;
-        }
-      } catch {}
-
-      if (organizationId && organizationId !== 'default-org') {
-        try {
-          const { data: tenantVars } = await client
-            .from('tenant_env_vars')
-            .select('key, value')
-            .eq('organization_id', organizationId)
-            .in('key', targetKeys);
-          const foundTenant = (tenantVars || []).find((row) => isValidApiKeyCandidate(row?.value));
-          if (foundTenant) {
-            key = isValidApiKeyCandidate(foundTenant.value);
-            break;
-          }
-        } catch {}
-
-        try {
-          const { data: tenantSettings } = await client
-            .from('tenant_settings')
-            .select('setting_key, setting_value')
-            .eq('organization_id', organizationId)
-            .in('setting_key', targetKeys);
-          const foundTenantSetting = (tenantSettings || []).find((row) =>
-            isValidApiKeyCandidate(row?.setting_value)
-          );
-          if (foundTenantSetting) {
-            key = isValidApiKeyCandidate(foundTenantSetting.setting_value);
-            break;
-          }
-        } catch {}
+      } catch (error) {
+        lookupError = error;
       }
     }
   }
 
   if (!key) {
+    if (lookupError) {
+      const detail = String(lookupError?.message || lookupError);
+      throw new AIConfigError(`Unable to load GEMINI_API_KEY from tenant_env_vars: ${detail}`, 503);
+    }
     throw new AIConfigError(
-      'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Super Admin > Settings > System Variables or Vercel Environment Variables.',
+      'GEMINI_API_KEY is not configured in tenant_env_vars for this organization.',
       503
     );
   }
