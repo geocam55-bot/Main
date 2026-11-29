@@ -84,7 +84,9 @@ export default async function handler(req, res) {
       }
     }
 
-    if (error && isMissingTableError(error)) {
+    const hasVisibleAppVars = Array.isArray(data)
+      && data.some((row) => !String(row?.key || '').startsWith('__'));
+    if ((error && isMissingTableError(error)) || (!error && !hasVisibleAppVars)) {
       const { data: sysData, error: sysErr } = await client
         .from('system_settings')
         .select('setting_key, setting_value, updated_at');
@@ -98,7 +100,9 @@ export default async function handler(req, res) {
             updated_at: row.updated_at || null,
           }))
           .sort((a, b) => a.key.localeCompare(b.key));
-        return res.status(200).json({ success: true, vars: mapped, source: 'system_settings' });
+        if (mapped.length > 0) {
+          return res.status(200).json({ success: true, vars: mapped, source: 'system_settings' });
+        }
       }
     }
 

@@ -384,7 +384,8 @@ export async function listAppEnv(): Promise<AppEnvVar[]> {
     const resp = await fetch('/api/secure-env/list?scope=system', { headers, credentials: 'same-origin' });
     const json = await resp.json().catch(() => ({}));
     if (resp.ok && json.success && Array.isArray(json.vars)) {
-      return json.vars.filter((v: any) => !String(v?.key || '').startsWith('__'));
+      const serverVars = json.vars.filter((v: any) => !String(v?.key || '').startsWith('__'));
+      if (serverVars.length > 0) return serverVars;
     }
     if (resp.status === 401 || resp.status === 403) {
       lastSecureEnvError = json?.error || (resp.status === 401 ? 'Authentication required' : 'Permission denied');
@@ -402,6 +403,23 @@ export async function listAppEnv(): Promise<AppEnvVar[]> {
     let results: AppEnvVar[] = [];
     if (!error && Array.isArray(data)) {
       results = data.filter((v: any) => !String(v?.key || '').startsWith('__'));
+    }
+
+    if (results.length === 0) {
+      try {
+        const { data: sysData, error: sysError } = await supabase
+          .from('system_settings')
+          .select('setting_key, setting_value, updated_at');
+        if (!sysError && Array.isArray(sysData)) {
+          results = sysData
+            .filter((row: any) => row?.setting_key && !String(row.setting_key).startsWith('__'))
+            .map((row: any) => ({
+              key: row.setting_key,
+              value: row.setting_value || '',
+              updated_at: row.updated_at || undefined,
+            }));
+        }
+      } catch {}
     }
 
     // Also check kv_store_8405be07 for system_env_var:%
