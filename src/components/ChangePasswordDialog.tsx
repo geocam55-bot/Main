@@ -12,14 +12,22 @@ interface ChangePasswordDialogProps {
   open: boolean;
   onClose: () => void;
   userId: string;
+  isRequired?: boolean;
 }
 
-export function ChangePasswordDialog({ open, onClose, userId }: ChangePasswordDialogProps) {
+export function ChangePasswordDialog({ open, onClose, userId, isRequired = true }: ChangePasswordDialogProps) {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isChanging, setIsChanging] = useState(false);
   const [error, setError] = useState('');
+
+  const closeDialog = () => {
+    setNewPassword('');
+    setConfirmPassword('');
+    setError('');
+    onClose();
+  };
 
   // ChangePasswordDialog rendered
 
@@ -86,10 +94,11 @@ export function ChangePasswordDialog({ open, onClose, userId }: ChangePasswordDi
         .eq('id', userId);
 
       if (profileError) {
-        // Failed to update profile flag - password was changed successfully
+        toast.error('Your password changed, but your temporary-password status could not be cleared.');
+      } else {
+        toast.success('Password changed successfully!');
       }
 
-      toast.success('Password changed successfully!');
       setNewPassword('');
       setConfirmPassword('');
       onClose();
@@ -103,12 +112,17 @@ export function ChangePasswordDialog({ open, onClose, userId }: ChangePasswordDi
   };
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
-      <DialogContent className="sm:max-w-md bg-background" onInteractOutside={(e) => e.preventDefault()}>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && closeDialog()}>
+      <DialogContent
+        className="sm:max-w-md bg-background"
+        onInteractOutside={(e) => isRequired && e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>🔐 Change Your Password</DialogTitle>
           <DialogDescription>
-            You are using a temporary password. Please create a new secure password to continue.
+            {isRequired
+              ? 'You are using a temporary password. Please create a new secure password to continue.'
+              : 'Choose a new secure password for your account.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -164,6 +178,11 @@ export function ChangePasswordDialog({ open, onClose, userId }: ChangePasswordDi
           </div>
 
           <div className="flex gap-3 pt-4">
+            {!isRequired && (
+              <Button type="button" variant="outline" onClick={closeDialog} className="flex-1">
+                Cancel
+              </Button>
+            )}
             <Button
               type="submit"
               disabled={isChanging || !newPassword || !confirmPassword}

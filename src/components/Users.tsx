@@ -5,7 +5,7 @@ import { OneTimeSetup } from './OneTimeSetup';
 import { ManagerMigrationHelper } from './ManagerMigrationHelper';
 import type { User, UserRole, Organization } from '../App';
 import { PermissionGate } from './PermissionGate';
-import { canView, canAdd, canChange, canDelete } from '../utils/permissions';
+import { canView, canAdd, canChange, canDelete, getNormalizedRole } from '../utils/permissions';
 import { tenantsAPI, usersAPI, settingsAPI } from '../utils/api';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader } from './ui/card';
@@ -176,7 +176,7 @@ export function Users({ user, organization, onOrganizationUpdate }: UsersProps) 
   const [missingUsersResult, setMissingUsersResult] = useState<{ missing: any[]; wrongOrg: any[] } | null>(null);
   const [inviteMethod, setInviteMethod] = useState<'email' | 'manual'>('email');
 
-  const currentRole = normalizeUserRole(user.role);
+  const currentRole = getNormalizedRole(user.role, user.email);
   const isSuperAdmin = currentRole === 'super_admin';
 
   // Check permissions using the permissions system

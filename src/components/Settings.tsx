@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner@2.0.3';
 import { ThemeSelector } from './ThemeSelector';
+import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { ProjectWizardSettings } from './ProjectWizardSettings';
 import { DataDiagnostic } from './DataDiagnostic';
 import { AddMissingColumns } from './AddMissingColumns';
@@ -42,6 +43,7 @@ import {
   Moon,
   Database,
   Printer,
+  Key,
 } from 'lucide-react';
 import type { User } from '../App';
 import { tenantsAPI, settingsAPI } from '../utils/api';
@@ -287,6 +289,7 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingGlobal, setIsSavingGlobal] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [isSavingNotifications, setIsSavingNotifications] = useState(false);
   const [isSavingOrg, setIsSavingOrg] = useState(false);
   const [isReindexing, setIsReindexing] = useState(false);
@@ -1517,6 +1520,14 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
               <Button onClick={handleSaveProfile} disabled={isSavingProfile}>
                 {isSavingProfile ? 'Saving...' : 'Save Changes'}
               </Button>
+              <div className="border-t pt-4 space-y-2">
+                <h3 className="font-medium">Password</h3>
+                <p className="text-sm text-muted-foreground">Change your account password, including a temporary password.</p>
+                <Button type="button" variant="outline" onClick={() => setIsChangePasswordOpen(true)}>
+                  <Key className="h-4 w-4 mr-2" />
+                  Change Password
+                </Button>
+              </div>
             </CardContent>
           </Card>
 
@@ -2599,6 +2610,13 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
           </AlertDescription>
         </Alert>
       )}
+
+      <ChangePasswordDialog
+        open={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
+        userId={user.id}
+        isRequired={false}
+      />
 
       {/* Layout Configuration Dialog */}
       <Dialog open={showLayoutDialog} onOpenChange={setShowLayoutDialog}>

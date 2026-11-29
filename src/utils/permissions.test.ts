@@ -9,6 +9,7 @@ import {
   canView,
   getDefaultPermission,
   getDefaultSpacePermission,
+  getNormalizedRole,
   getSpacePermissionKey,
   normalizePermissionRecords,
   permissionToAccessLevel,
@@ -16,6 +17,12 @@ import {
 } from './permissions';
 
 describe('system variable permissions', () => {
+  it('normalizes admin role variants consistently', () => {
+    expect(getNormalizedRole('Admin')).toBe('admin');
+    expect(getNormalizedRole('IT Admin')).toBe('admin');
+    expect(getNormalizedRole('Super Admin')).toBe('super_admin');
+  });
+
   it('allows server-authorized system admins and denies unrelated roles', () => {
     expect(canManageSystemVariables('admin')).toBe(true);
     expect(canManageSystemVariables('super_admin')).toBe(true);
