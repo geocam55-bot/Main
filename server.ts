@@ -2923,7 +2923,11 @@ async function startServer() {
         return res.status(caller.status).json({ success: false, error: caller.error });
       }
 
+      const currentPassword = String(req.body?.currentPassword || '');
       const newPassword = String(req.body?.newPassword || '');
+      if (!currentPassword) {
+        return res.status(400).json({ success: false, error: 'Your current password is required.' });
+      }
       if (
         newPassword.length < 8 ||
         !/[A-Z]/.test(newPassword) ||
@@ -2937,21 +2941,26 @@ async function startServer() {
         });
       }
 
-      const adminSb = caller.dbClient;
-      const { data: { user: authUser }, error: getUserError } = await adminSb.auth.admin.getUserById(caller.userId);
-      if (getUserError || !authUser) {
-        return res.status(404).json({ success: false, error: 'Could not find the signed-in user account.' });
+      const authSb = createClient(supabaseUrl, publicAnonKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+      const { data: signInData, error: signInError } = await authSb.auth.signInWithPassword({
+        email: caller.userEmail,
+        password: currentPassword,
+      });
+      if (signInError || signInData.user?.id !== caller.userId || !signInData.user) {
+        return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
       }
 
-      const { error: passwordError } = await adminSb.auth.admin.updateUserById(caller.userId, {
+      const { error: passwordError } = await authSb.auth.updateUser({
         password: newPassword,
-        user_metadata: { ...(authUser.user_metadata || {}), needs_password_change: false },
+        data: { ...(signInData.user.user_metadata || {}), needs_password_change: false },
       });
       if (passwordError) {
         return res.status(400).json({ success: false, error: passwordError.message });
       }
 
-      const { data: updatedProfile, error: profileError } = await adminSb
+      const { data: updatedProfile, error: profileError } = await authSb
         .from('profiles')
         .update({
           needs_password_change: false,

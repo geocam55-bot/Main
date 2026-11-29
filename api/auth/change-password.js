@@ -4,6 +4,7 @@ import {
   getSupabaseEnv,
   parseJsonBody,
 } from '../_lib/secureEnvHelper.js';
+import { createClient } from '@supabase/supabase-js';
 
 function isStrongPassword(password) {
   return password.length >= 8 &&
@@ -22,7 +23,10 @@ export default async function handler(req, res) {
       return res.status(authCtx.status).json({ success: false, error: authCtx.error });
     }
 
-    const { newPassword = '' } = parseJsonBody(req);
+    const { currentPassword = '', newPassword = '' } = parseJsonBody(req);
+    if (!currentPassword) {
+      return res.status(400).json({ success: false, error: 'Your current password is required.' });
+    }
     const password = String(newPassword);
     if (!isStrongPassword(password)) {
       return res.status(400).json({
@@ -31,25 +35,27 @@ export default async function handler(req, res) {
       });
     }
 
-    const { adminClient, hasServiceRole } = getSupabaseEnv();
-    if (!hasServiceRole) {
-      return res.status(503).json({ success: false, error: 'Password updates are temporarily unavailable.' });
+    const { supabaseUrl, publicAnonKey } = getSupabaseEnv();
+    const authClient = createClient(supabaseUrl, publicAnonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data: signInData, error: signInError } = await authClient.auth.signInWithPassword({
+      email: authCtx.userEmail,
+      password: String(currentPassword),
+    });
+    if (signInError || signInData.user?.id !== authCtx.userId || !signInData.user) {
+      return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
     }
 
-    const { data: { user }, error: getUserError } = await adminClient.auth.admin.getUserById(authCtx.userId);
-    if (getUserError || !user) {
-      return res.status(404).json({ success: false, error: 'Could not find the signed-in user account.' });
-    }
-
-    const { error: passwordError } = await adminClient.auth.admin.updateUserById(authCtx.userId, {
+    const { error: passwordError } = await authClient.auth.updateUser({
       password,
-      user_metadata: { ...(user.user_metadata || {}), needs_password_change: false },
+      data: { ...(signInData.user.user_metadata || {}), needs_password_change: false },
     });
     if (passwordError) {
       return res.status(400).json({ success: false, error: passwordError.message });
     }
 
-    const { data: updatedProfile, error: profileError } = await adminClient
+    const { data: updatedProfile, error: profileError } = await authClient
       .from('profiles')
       .update({
         needs_password_change: false,

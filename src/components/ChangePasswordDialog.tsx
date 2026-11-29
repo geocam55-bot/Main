@@ -16,6 +16,7 @@ interface ChangePasswordDialogProps {
 }
 
 export function ChangePasswordDialog({ open, onClose, isRequired = true }: ChangePasswordDialogProps) {
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -23,6 +24,7 @@ export function ChangePasswordDialog({ open, onClose, isRequired = true }: Chang
   const [error, setError] = useState('');
 
   const closeDialog = () => {
+    setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
     setError('');
@@ -74,7 +76,7 @@ export function ChangePasswordDialog({ open, onClose, isRequired = true }: Chang
         method: 'POST',
         headers: await getServerHeaders(),
         credentials: 'same-origin',
-        body: JSON.stringify({ newPassword }),
+        body: JSON.stringify({ currentPassword, newPassword }),
       });
       const result = await response.json();
       if (!response.ok || !result.success) {
@@ -87,6 +89,7 @@ export function ChangePasswordDialog({ open, onClose, isRequired = true }: Chang
         toast.success('Password changed successfully!');
       }
 
+      setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       onClose();
@@ -132,6 +135,19 @@ export function ChangePasswordDialog({ open, onClose, isRequired = true }: Chang
           )}
 
           <div className="space-y-2">
+            <Label htmlFor="current-password">Current Password</Label>
+            <Input
+              id="current-password"
+              type={showPassword ? 'text' : 'password'}
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="Enter your current password"
+              required
+              autoComplete="current-password"
+            />
+          </div>
+
+          <div className="space-y-2">
             <Label htmlFor="new-password">New Password</Label>
             <div className="relative">
               <Input
@@ -173,7 +189,7 @@ export function ChangePasswordDialog({ open, onClose, isRequired = true }: Chang
             )}
             <Button
               type="submit"
-              disabled={isChanging || !newPassword || !confirmPassword}
+              disabled={isChanging || !currentPassword || !newPassword || !confirmPassword}
               className="flex-1"
             >
               {isChanging ? 'Changing Password...' : 'Change Password'}
