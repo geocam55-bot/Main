@@ -312,6 +312,36 @@ export async function requireGeminiClient(sbClients = [], organizationId = null)
   }
 
   if (!key) {
+    for (const client of clients) {
+      try {
+        const { data, error } = await client
+          .from('kv_store_8405be07')
+          .select('key, value')
+          .like('key', 'system_env_var:%');
+        if (error) {
+          if (!isMissingSupabaseTable(error)) {
+            lookupErrors.push(`kv_store_8405be07: ${error.message || error}`);
+          }
+          continue;
+        }
+
+        const found = (data || []).find((row) =>
+          targetKeys.includes(String(row?.value?.key || '').toUpperCase()) &&
+          isValidApiKeyCandidate(row?.value?.value)
+        );
+        if (found) {
+          key = isValidApiKeyCandidate(found.value.value);
+          break;
+        }
+      } catch (error) {
+        if (!isMissingSupabaseTable(error)) {
+          lookupErrors.push(`kv_store_8405be07: ${error?.message || error}`);
+        }
+      }
+    }
+  }
+
+  if (!key) {
     if (lookupErrors.length > 0) {
       throw new AIConfigError(
         `Unable to load GEMINI_API_KEY from Supabase environment tables: ${lookupErrors.join('; ')}`,

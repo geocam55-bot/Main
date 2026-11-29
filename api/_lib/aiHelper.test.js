@@ -38,6 +38,15 @@ function createSupabaseEnvClient(dataByTable) {
         }),
       };
     }),
+    like: vi.fn(async (key, pattern) => {
+      const result = dataByTable[table] || { data: [], error: null };
+      if (result.error) return result;
+      const prefix = String(pattern || '').replace(/%$/, '');
+      return {
+        ...result,
+        data: (result.data || []).filter((row) => String(row?.[key] || '').startsWith(prefix)),
+      };
+    }),
   };
   return query;
 }
@@ -122,6 +131,32 @@ describe('requireGeminiClient', () => {
     expect(result.options.apiKey).toBe('legacy-system-key');
   });
 
+  it('loads a legacy system variable from kv_store', async () => {
+    const client = createSupabaseEnvClient({
+      tenant_env_vars: { data: [], error: null },
+      tenant_settings: {
+        data: null,
+        error: { code: 'PGRST205', message: "Could not find the table 'public.tenant_settings' in the schema cache" },
+      },
+      app_env_vars: { data: [], error: null },
+      system_settings: {
+        data: null,
+        error: { code: 'PGRST205', message: "Could not find the table 'public.system_settings' in the schema cache" },
+      },
+      kv_store_8405be07: {
+        data: [{
+          key: 'system_env_var:GEMINI_API_KEY',
+          value: { key: 'GEMINI_API_KEY', value: 'legacy-kv-key' },
+        }],
+        error: null,
+      },
+    });
+
+    const result = await requireGeminiClient([client], '34638283-7b3d-47e2-bec8-a9e600e28c4a');
+
+    expect(result.options.apiKey).toBe('legacy-kv-key');
+  });
+
   it('loads a Supabase system variable when no tenant key is present', async () => {
     const client = createSupabaseEnvClient({
       tenant_env_vars: { data: [], error: null },
@@ -147,11 +182,15 @@ describe('requireGeminiClient', () => {
         data: null,
         error: { code: 'PGRST205', message: "Could not find the table 'public.system_settings' in the schema cache" },
       },
+      kv_store_8405be07: {
+        data: null,
+        error: { code: 'PGRST205', message: "Could not find the table 'public.kv_store_8405be07' in the schema cache" },
+      },
     });
 
     await expect(requireGeminiClient([client], '34638283-7b3d-47e2-bec8-a9e600e28c4a'))
       .rejects.toThrow('GEMINI_API_KEY is not configured in Supabase');
-    expect(client.from).toHaveBeenCalledTimes(4);
+    expect(client.from).toHaveBeenCalledTimes(5);
     expect(mocks.GoogleGenAI).not.toHaveBeenCalled();
   });
 
