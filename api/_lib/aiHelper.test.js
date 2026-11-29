@@ -12,12 +12,16 @@ vi.mock('@google/genai', () => ({
 
 import { requireGeminiClient } from './aiHelper.js';
 
-function createTenantEnvClient(data, error = null) {
+function createSupabaseEnvClient(dataByTable) {
+  let table;
   const query = {
-    from: vi.fn(() => query),
+    from: vi.fn((name) => {
+      table = name;
+      return query;
+    }),
     select: vi.fn(() => query),
     eq: vi.fn(() => query),
-    in: vi.fn(async () => ({ data, error })),
+    in: vi.fn(async () => dataByTable[table] || { data: [], error: null }),
   };
   return query;
 }
@@ -33,7 +37,10 @@ describe('requireGeminiClient', () => {
   });
 
   it('loads the organization key from tenant_env_vars using the normalized organization ID', async () => {
-    const client = createTenantEnvClient([{ key: 'GEMINI_API_KEY', value: 'tenant-key' }]);
+    const client = createSupabaseEnvClient({
+      tenant_env_vars: { data: [{ key: 'GEMINI_API_KEY', value: 'tenant-key' }], error: null },
+      app_env_vars: { data: [{ key: 'GEMINI_API_KEY', value: 'global-key' }], error: null },
+    });
 
     const result = await requireGeminiClient([client], 'rona_atlantic');
 
@@ -43,20 +50,56 @@ describe('requireGeminiClient', () => {
     expect(mocks.GoogleGenAI).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'tenant-key' }));
   });
 
-  it('does not use a Vercel environment key when the tenant row is missing', async () => {
-    const client = createTenantEnvClient([]);
+  it('loads a legacy system_settings key when other Supabase tables have no key', async () => {
+    const client = createSupabaseEnvClient({
+      tenant_env_vars: { data: [], error: null },
+      app_env_vars: { data: [], error: null },
+      system_settings: {
+        data: [{ setting_key: 'GEMINI_API_KEY', setting_value: 'legacy-system-key' }],
+        error: null,
+      },
+    });
+
+    const result = await requireGeminiClient([client], '34638283-7b3d-47e2-bec8-a9e600e28c4a');
+
+    expect(result.options.apiKey).toBe('legacy-system-key');
+  });
+
+  it('loads a Supabase system variable when no tenant key is present', async () => {
+    const client = createSupabaseEnvClient({
+      tenant_env_vars: { data: [], error: null },
+      app_env_vars: { data: [{ key: 'GEMINI_API_KEY', value: 'system-db-key' }], error: null },
+    });
+
+    const result = await requireGeminiClient([client], '34638283-7b3d-47e2-bec8-a9e600e28c4a');
+
+    expect(client.from).toHaveBeenCalledWith('tenant_env_vars');
+    expect(client.from).toHaveBeenCalledWith('app_env_vars');
+    expect(result.options.apiKey).toBe('system-db-key');
+  });
+
+  it('does not use a Vercel environment key when no database key exists', async () => {
+    const client = createSupabaseEnvClient({
+      tenant_env_vars: { data: [], error: null },
+      app_env_vars: { data: [], error: null },
+      system_settings: { data: [], error: null },
+    });
 
     await expect(requireGeminiClient([client], '34638283-7b3d-47e2-bec8-a9e600e28c4a'))
-      .rejects.toThrow('GEMINI_API_KEY is not configured in tenant_env_vars');
-    expect(client.from).toHaveBeenCalledTimes(1);
+      .rejects.toThrow('GEMINI_API_KEY is not configured in Supabase');
+    expect(client.from).toHaveBeenCalledTimes(3);
     expect(mocks.GoogleGenAI).not.toHaveBeenCalled();
   });
 
   it('surfaces tenant_env_vars lookup errors', async () => {
-    const client = createTenantEnvClient(null, { message: 'permission denied' });
+    const client = createSupabaseEnvClient({
+      tenant_env_vars: { data: null, error: { message: 'permission denied' } },
+      app_env_vars: { data: [], error: null },
+      system_settings: { data: [], error: null },
+    });
 
     await expect(requireGeminiClient([client], '34638283-7b3d-47e2-bec8-a9e600e28c4a'))
-      .rejects.toThrow('Unable to load GEMINI_API_KEY from tenant_env_vars: permission denied');
+      .rejects.toThrow('Unable to load GEMINI_API_KEY from Supabase environment tables: tenant_env_vars: permission denied');
     expect(mocks.GoogleGenAI).not.toHaveBeenCalled();
   });
 });

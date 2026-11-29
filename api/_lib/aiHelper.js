@@ -144,15 +144,12 @@ function normalizeAIOrganizationId(organizationId) {
 export async function requireGeminiClient(sbClients = [], organizationId = null) {
   const normalizedOrganizationId = normalizeAIOrganizationId(organizationId);
   const targetKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY'];
-  const seen = new Set();
+  const clients = [...new Set(sbClients.filter(Boolean))];
   let key = '';
-  let lookupError = null;
+  const lookupErrors = [];
 
   if (normalizedOrganizationId) {
-    for (const client of sbClients) {
-      if (!client || seen.has(client)) continue;
-      seen.add(client);
-
+    for (const client of clients) {
       try {
         const { data, error } = await client
           .from('tenant_env_vars')
@@ -160,7 +157,7 @@ export async function requireGeminiClient(sbClients = [], organizationId = null)
           .eq('organization_id', normalizedOrganizationId)
           .in('key', targetKeys);
         if (error) {
-          lookupError = error;
+          lookupErrors.push(`tenant_env_vars: ${error.message || error}`);
           continue;
         }
 
@@ -170,18 +167,66 @@ export async function requireGeminiClient(sbClients = [], organizationId = null)
           break;
         }
       } catch (error) {
-        lookupError = error;
+        lookupErrors.push(`tenant_env_vars: ${error?.message || error}`);
       }
     }
   }
 
   if (!key) {
-    if (lookupError) {
-      const detail = String(lookupError?.message || lookupError);
-      throw new AIConfigError(`Unable to load GEMINI_API_KEY from tenant_env_vars: ${detail}`, 503);
+    for (const client of clients) {
+      try {
+        const { data, error } = await client
+          .from('app_env_vars')
+          .select('key, value')
+          .in('key', targetKeys);
+        if (error) {
+          lookupErrors.push(`app_env_vars: ${error.message || error}`);
+          continue;
+        }
+
+        const found = (data || []).find((row) => isValidApiKeyCandidate(row?.value));
+        if (found) {
+          key = isValidApiKeyCandidate(found.value);
+          break;
+        }
+      } catch (error) {
+        lookupErrors.push(`app_env_vars: ${error?.message || error}`);
+      }
+    }
+  }
+
+  if (!key) {
+    for (const client of clients) {
+      try {
+        const { data, error } = await client
+          .from('system_settings')
+          .select('setting_key, setting_value')
+          .in('setting_key', targetKeys);
+        if (error) {
+          lookupErrors.push(`system_settings: ${error.message || error}`);
+          continue;
+        }
+
+        const found = (data || []).find((row) => isValidApiKeyCandidate(row?.setting_value));
+        if (found) {
+          key = isValidApiKeyCandidate(found.setting_value);
+          break;
+        }
+      } catch (error) {
+        lookupErrors.push(`system_settings: ${error?.message || error}`);
+      }
+    }
+  }
+
+  if (!key) {
+    if (lookupErrors.length > 0) {
+      throw new AIConfigError(
+        `Unable to load GEMINI_API_KEY from Supabase environment tables: ${lookupErrors.join('; ')}`,
+        503
+      );
     }
     throw new AIConfigError(
-      'GEMINI_API_KEY is not configured in tenant_env_vars for this organization.',
+      'GEMINI_API_KEY is not configured in Supabase for this organization.',
       503
     );
   }

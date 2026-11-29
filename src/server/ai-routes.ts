@@ -42,15 +42,12 @@ async function requireGeminiClient(
 ): Promise<GoogleGenAI> {
   const normalizedOrganizationId = normalizeAIOrganizationId(organizationId);
   const targetKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY'];
-  const seen = new Set<SupabaseClient>();
+  const clients = [...new Set(sbClients.filter((client): client is SupabaseClient => Boolean(client)))];
   let key = '';
-  let lookupError: unknown = null;
+  const lookupErrors: string[] = [];
 
   if (normalizedOrganizationId) {
-    for (const client of sbClients) {
-      if (!client || seen.has(client)) continue;
-      seen.add(client);
-
+    for (const client of clients) {
       try {
         const { data, error } = await client
           .from('tenant_env_vars')
@@ -58,7 +55,7 @@ async function requireGeminiClient(
           .eq('organization_id', normalizedOrganizationId)
           .in('key', targetKeys);
         if (error) {
-          lookupError = error;
+          lookupErrors.push(`tenant_env_vars: ${error.message}`);
           continue;
         }
 
@@ -68,21 +65,66 @@ async function requireGeminiClient(
           break;
         }
       } catch (error) {
-        lookupError = error;
+        lookupErrors.push(`tenant_env_vars: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
 
   if (!key) {
-    if (lookupError) {
-      const detail =
-        lookupError && typeof lookupError === 'object' && 'message' in lookupError
-          ? String(lookupError.message)
-          : String(lookupError);
-      throw new AIConfigError(`Unable to load GEMINI_API_KEY from tenant_env_vars: ${detail}`, 503);
+    for (const client of clients) {
+      try {
+        const { data, error } = await client
+          .from('app_env_vars')
+          .select('key, value')
+          .in('key', targetKeys);
+        if (error) {
+          lookupErrors.push(`app_env_vars: ${error.message}`);
+          continue;
+        }
+
+        const found = (data || []).find((row: any) => isValidApiKeyCandidate(row?.value));
+        if (found) {
+          key = isValidApiKeyCandidate(found.value);
+          break;
+        }
+      } catch (error) {
+        lookupErrors.push(`app_env_vars: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  if (!key) {
+    for (const client of clients) {
+      try {
+        const { data, error } = await client
+          .from('system_settings')
+          .select('setting_key, setting_value')
+          .in('setting_key', targetKeys);
+        if (error) {
+          lookupErrors.push(`system_settings: ${error.message}`);
+          continue;
+        }
+
+        const found = (data || []).find((row: any) => isValidApiKeyCandidate(row?.setting_value));
+        if (found) {
+          key = isValidApiKeyCandidate(found.setting_value);
+          break;
+        }
+      } catch (error) {
+        lookupErrors.push(`system_settings: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  if (!key) {
+    if (lookupErrors.length > 0) {
+      throw new AIConfigError(
+        `Unable to load GEMINI_API_KEY from Supabase environment tables: ${lookupErrors.join('; ')}`,
+        503
+      );
     }
     throw new AIConfigError(
-      'GEMINI_API_KEY is not configured in tenant_env_vars for this organization.',
+      'GEMINI_API_KEY is not configured in Supabase for this organization.',
       503
     );
   }
