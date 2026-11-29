@@ -5,7 +5,7 @@ import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Alert, AlertDescription } from './ui/alert';
 import { AlertCircle, Eye, EyeOff } from 'lucide-react';
-import { createClient } from '../utils/supabase/client';
+import { getServerHeaders } from '../utils/server-headers';
 import { toast } from 'sonner@2.0.3';
 
 interface ChangePasswordDialogProps {
@@ -15,7 +15,7 @@ interface ChangePasswordDialogProps {
   isRequired?: boolean;
 }
 
-export function ChangePasswordDialog({ open, onClose, userId, isRequired = true }: ChangePasswordDialogProps) {
+export function ChangePasswordDialog({ open, onClose, isRequired = true }: ChangePasswordDialogProps) {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -70,31 +70,19 @@ export function ChangePasswordDialog({ open, onClose, userId, isRequired = true 
     setIsChanging(true);
 
     try {
-      const supabase = createClient();
-
-      // Update password and clear needs_password_change from user metadata
-      const { error: updateError } = await supabase.auth.updateUser({
-        password: newPassword,
-        data: { needs_password_change: false },
+      const response = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: await getServerHeaders(),
+        credentials: 'same-origin',
+        body: JSON.stringify({ newPassword }),
       });
-
-      if (updateError) {
-        throw updateError;
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || 'Failed to change password');
       }
 
-      // Clear the needs_password_change flag and temp_password
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .update({ 
-          needs_password_change: false,
-          temp_password: null,
-          temp_password_created_at: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', userId);
-
-      if (profileError) {
-        toast.error('Your password changed, but your temporary-password status could not be cleared.');
+      if (!result.profileUpdated) {
+        toast.error('Your password changed, but your temporary-password status could not be cleared. Please contact support.');
       } else {
         toast.success('Password changed successfully!');
       }

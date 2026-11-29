@@ -2916,6 +2916,63 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auth/change-password', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) {
+        return res.status(caller.status).json({ success: false, error: caller.error });
+      }
+
+      const newPassword = String(req.body?.newPassword || '');
+      if (
+        newPassword.length < 8 ||
+        !/[A-Z]/.test(newPassword) ||
+        !/[a-z]/.test(newPassword) ||
+        !/[0-9]/.test(newPassword) ||
+        !/[!@#$%^&*(),.?":{}|<>]/.test(newPassword)
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'Password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.',
+        });
+      }
+
+      const adminSb = caller.dbClient;
+      const { data: { user: authUser }, error: getUserError } = await adminSb.auth.admin.getUserById(caller.userId);
+      if (getUserError || !authUser) {
+        return res.status(404).json({ success: false, error: 'Could not find the signed-in user account.' });
+      }
+
+      const { error: passwordError } = await adminSb.auth.admin.updateUserById(caller.userId, {
+        password: newPassword,
+        user_metadata: { ...(authUser.user_metadata || {}), needs_password_change: false },
+      });
+      if (passwordError) {
+        return res.status(400).json({ success: false, error: passwordError.message });
+      }
+
+      const { data: updatedProfile, error: profileError } = await adminSb
+        .from('profiles')
+        .update({
+          needs_password_change: false,
+          temp_password: null,
+          temp_password_created_at: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', caller.userId)
+        .select('id')
+        .maybeSingle();
+
+      return res.json({
+        success: true,
+        profileUpdated: !profileError && Boolean(updatedProfile),
+        warning: profileError?.message || (!updatedProfile ? 'Profile record not found.' : undefined),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Password change failed.' });
+    }
+  });
+
   app.post('/api/auth/claim-superadmin', async (req, res) => {
     try {
       const adminSb = getPrivilegedDb(req);
