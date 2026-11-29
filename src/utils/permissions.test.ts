@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  canManageSystemVariables,
   canAdd,
   canAccessSpace,
   canChange,
@@ -13,6 +14,15 @@ import {
   permissionToAccessLevel,
   refreshPermissionsFromStorage,
 } from './permissions';
+
+describe('system variable permissions', () => {
+  it('allows server-authorized system admins and denies unrelated roles', () => {
+    expect(canManageSystemVariables('admin')).toBe(true);
+    expect(canManageSystemVariables('super_admin')).toBe(true);
+    expect(canManageSystemVariables('director')).toBe(false);
+    expect(canManageSystemVariables('administrator')).toBe(false);
+  });
+});
 
 describe('space-based permissions', () => {
   beforeEach(() => {

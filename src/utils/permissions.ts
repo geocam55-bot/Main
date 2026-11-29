@@ -56,6 +56,11 @@ export function getNormalizedRole(role: any, email?: string): UserRole {
   return 'standard_user';
 }
 
+export function canManageSystemVariables(role: unknown, email?: string): boolean {
+  const normalizedRole = String(role || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  return getNormalizedRole(role, email) === 'super_admin' || normalizedRole === 'admin';
+}
+
 
 export const ALL_MODULES = [
   'dashboard', 'ai-suggestions', 'contacts', 'tasks', 'appointments', 'opportunities',
