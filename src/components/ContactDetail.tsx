@@ -66,7 +66,7 @@ import { toast } from 'sonner@2.0.3';
 import { appointmentsAPI } from '../utils/api';
 import { CustomerModuleHelp } from './CustomerModuleHelp';
 import { buildServerFunctionUrl } from '../utils/server-function-url';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import {
   askCustomerAssistant,
   runEmailWriter,
@@ -1505,7 +1505,7 @@ export function ContactDetail({
 
     setIsSendingEmail(true);
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const response = await fetch(buildServerFunctionUrl('/email-send'), {
         method: 'POST',
         headers,

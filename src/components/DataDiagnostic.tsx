@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from './ui/alert';
 import { CheckCircle2, AlertCircle, Loader2, Database, ShieldCheck, RefreshCw } from 'lucide-react';
 import { createClient } from '../utils/supabase/client';
 import { projectId } from '../utils/supabase/info';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 
 export function DataDiagnostic() {
   const [isFixing, setIsFixing] = useState(false);
@@ -24,12 +25,10 @@ export function DataDiagnostic() {
         throw new Error('Not authenticated');
       }
 
+      const headers = await getEdgeFunctionHeaders();
       const response = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/data/fix`, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json'
-        }
+        headers,
       });
 
       if (!response.ok) {

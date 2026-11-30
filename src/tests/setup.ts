@@ -79,6 +79,7 @@ vi.mock('../utils/supabase', () => ({
 
 vi.mock('../utils/server-headers', () => ({
   getServerHeaders: vi.fn(async () => ({ 'Content-Type': 'application/json' })),
+  getEdgeFunctionHeaders: vi.fn(async () => ({ 'Content-Type': 'application/json' })),
 }));
 
 // Mock toast notifications

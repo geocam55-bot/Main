@@ -37,7 +37,7 @@ import {
 } from '../utils/permissions';
 import { projectId } from '../utils/supabase/info';
 import { createClient } from '../utils/supabase/client';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import { AuditLog as AuditLogViewer } from './AuditLog';
 import { logAuditEvent } from '../utils/audit';
 import { SecurityModuleHelp } from './SecurityModuleHelp';
@@ -151,7 +151,7 @@ export function Security({ user }: SecurityProps) {
 
     // 2. Fallback to KV Server
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await Promise.race([
         fetch(`${SERVER_BASE}/permissions?organization_id=${encodeURIComponent(orgId)}`, { headers }),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000)),
@@ -317,7 +317,7 @@ export function Security({ user }: SecurityProps) {
 
     // 2. Synchronize to KV Server
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await Promise.race([
         fetch(`${SERVER_BASE}/permissions`, {
           method: 'PUT',

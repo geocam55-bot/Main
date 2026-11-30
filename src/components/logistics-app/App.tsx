@@ -56,14 +56,44 @@ import {
 import CustomerTrackingPortal from '../CustomerTrackingPortal';
 import { useTheme, type ThemeMode } from '../ThemeProvider';
 import { PROSPACES_LOGISTICS_LOGO, PROSPACES_LOGISTICS_LOGO_DARK, LOGO_BASE64 } from '../LogoBase64';
+import { getAppSessionToken, clearAppSessionToken } from '../../utils/server-headers';
 
 const prospacesLogo = PROSPACES_LOGISTICS_LOGO || '/logistics-logo.png';
 const prospacesLogoDark = PROSPACES_LOGISTICS_LOGO_DARK || '/logistics-logo-dark.png';
 
-// Custom fetch utility to automatically inject custom Supabase headers for stateless backend resilience
+function readStoredSupabaseAccessToken(): string | null {
+  try {
+    const raw = localStorage.getItem('prospaces_main_auth_token');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const token = parsed?.access_token || parsed?.currentSession?.access_token;
+    return typeof token === 'string' && token.split('.').length === 3 ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+// Custom fetch utility to automatically inject auth & custom Supabase headers
 async function customFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : (input && 'url' in (input as any) ? (input as any).url : ''));
   if (url && (url.startsWith('/api/') || url.includes('/api/'))) {
+    init = init || {};
+    if (!init.credentials) {
+      init.credentials = 'same-origin';
+    }
+    const headers = new Headers(init.headers || {});
+    if (!headers.has('X-Requested-With')) {
+      headers.set('X-Requested-With', 'XMLHttpRequest');
+    }
+    const appTok = getAppSessionToken();
+    if (appTok) {
+      if (!headers.has('X-App-Session')) headers.set('X-App-Session', appTok);
+      if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${appTok}`);
+    }
+    const userJwt = readStoredSupabaseAccessToken();
+    if (userJwt && !headers.has('X-User-Token')) {
+      headers.set('X-User-Token', userJwt);
+    }
     const savedUrl = localStorage.getItem('prospaces_custom_supabase_url');
     const savedKey = localStorage.getItem('prospaces_custom_supabase_key');
     if (
@@ -71,16 +101,14 @@ async function customFetch(input: RequestInfo | URL, init?: RequestInit): Promis
       savedUrl.trim() !== "" && savedUrl !== "null" && savedUrl !== "undefined" && savedUrl !== "Default" &&
       savedKey.trim() !== "" && savedKey !== "null" && savedKey !== "undefined"
     ) {
-      init = init || {};
-      const headers = new Headers(init.headers || {});
       if (!headers.has('x-custom-supabase-url')) {
         headers.set('x-custom-supabase-url', savedUrl.trim());
       }
       if (!headers.has('x-custom-supabase-key')) {
         headers.set('x-custom-supabase-key', savedKey.trim());
       }
-      init.headers = headers;
     }
+    init.headers = headers;
   }
   return window.fetch(input, init);
 }
@@ -441,7 +469,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           const isCrmGeorge = crmUser.id === 'USR-10524' || (crmUser.email && crmUser.email.toLowerCase().includes('george.campbell'));
           const autoUserRole = !isCrmGeorge && (crmUser.role === 'SUPER_ADMIN' || crmUser.role === 'Super_Admin' || crmUser.role === 'super_admin' || crmUser.email === 'superadmin@prospaces.com')
             ? "SUPER_ADMIN"
-            : ((crmUser.role === 'admin' || crmUser.role === 'Admin' || isCrmGeorge) ? "Admin" : (crmUser.role || "Admin"));
+            : ((crmUser.role === 'admin' || crmUser.role === 'Admin' || isCrmGeorge) ? "Admin" : (crmUser.role || "User"));
           const autoUser: User = {
             id: crmUser.id || "USR-57008",
             name: crmUser.full_name || crmUser.name || (crmUser.email ? crmUser.email.split('@')[0] : "George Campbell"),
@@ -624,23 +652,41 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
     const isPicker = userHasRole(currentUser, 'Picker');
     const isUser = !isAdmin && !isDispatcher && !isDriver && !isPicker;
 
-    if (!isAdmin && !isDispatcher) {
-      if (isDriver && !isPicker) {
-        if (!['driver', 'driver-app', 'driver-mobile', 'epod', 'inspections', 'fuel', 'scanner'].includes(activeTab)) {
-          setActiveTab('driver');
-        }
-      } else if (isPicker && !isDriver) {
-        if (activeTab !== 'scanner') {
-          setActiveTab('scanner');
-        }
-      } else if (isDriver && isPicker) {
-        if (!['driver', 'driver-app', 'driver-mobile', 'epod', 'inspections', 'fuel', 'scanner'].includes(activeTab)) {
-          setActiveTab('driver');
-        }
-      } else if (isUser) {
-        if (!['dashboard', 'queue', 'driver', 'driver-app', 'driver-mobile', 'epod'].includes(activeTab)) {
-          setActiveTab('dashboard');
-        }
+    if (isAdmin) return;
+
+    if (isDispatcher) {
+      const dispatcherAllowedTabs = [
+        'telematics',
+        'dashboard',
+        'queue',
+        'document-import',
+        'cargo-manifest-report',
+        'scanner',
+        'driver',
+        'driver-app',
+        'driver-mobile',
+        'epod',
+        'inspections',
+        'fuel',
+      ];
+      if (!dispatcherAllowedTabs.includes(activeTab)) {
+        setActiveTab('telematics');
+      }
+    } else if (isDriver && !isPicker) {
+      if (!['driver', 'driver-app', 'driver-mobile', 'epod', 'inspections', 'fuel', 'scanner'].includes(activeTab)) {
+        setActiveTab('driver');
+      }
+    } else if (isPicker && !isDriver) {
+      if (activeTab !== 'scanner') {
+        setActiveTab('scanner');
+      }
+    } else if (isDriver && isPicker) {
+      if (!['driver', 'driver-app', 'driver-mobile', 'epod', 'inspections', 'fuel', 'scanner'].includes(activeTab)) {
+        setActiveTab('driver');
+      }
+    } else if (isUser) {
+      if (!['dashboard', 'telematics', 'queue', 'driver', 'driver-app', 'driver-mobile', 'epod'].includes(activeTab)) {
+        setActiveTab('dashboard');
       }
     }
   }, [currentUser, activeTab]);
@@ -1024,6 +1070,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       }
 
       sessionStorage.clear();
+      clearAppSessionToken();
     } catch (err) {
       console.warn("Storage cleanup warning:", err);
     }
@@ -1465,6 +1512,11 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           // If server did not confirm active Supabase persistence, fall through to direct client sync
         }
       }
+      if (res.status === 401 || res.status === 403) {
+        setSyncStatus('ERROR');
+        setLastSyncTime(`${new Date().toLocaleTimeString()} (Permission Required)`);
+        return;
+      }
       throw new Error(`Server returned ${res.status}`);
     } catch (e) {
       isExpressBackendAvailableRef.current = false;
@@ -1598,6 +1650,40 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           });
           setBranches(filteredBranches);
           setUsers(dedupedUsers);
+
+          if (currentUser && currentUser.email) {
+            const curRoleNorm = String(currentUser.role || '').trim().toLowerCase();
+            if (curRoleNorm === 'standard_user' || curRoleNorm === 'user' || !curRoleNorm) {
+              const matchedLogUser = dedupedUsers.find(
+                (du: any) =>
+                  du?.email &&
+                  String(du.email).trim().toLowerCase() === String(currentUser.email).trim().toLowerCase() &&
+                  String(du.status || 'Active').trim().toLowerCase() !== 'inactive'
+              );
+              if (matchedLogUser) {
+                const opsRoles = new Set(['dispatcher', 'driver', 'picker']);
+                const matchedRoleNorm = String(matchedLogUser.role || '').trim().toLowerCase();
+                const safeRoles = Array.isArray(matchedLogUser.roles)
+                  ? matchedLogUser.roles.filter((r: any) => opsRoles.has(String(r || '').trim().toLowerCase()))
+                  : [];
+                const nextRole = opsRoles.has(matchedRoleNorm)
+                  ? matchedLogUser.role
+                  : (safeRoles[0] || currentUser.role);
+                if (opsRoles.has(String(nextRole || '').trim().toLowerCase()) || safeRoles.length > 0) {
+                  const syncedUser: User = {
+                    ...currentUser,
+                    role: nextRole as any,
+                    ...(safeRoles.length > 0 ? { roles: safeRoles as any } : {}),
+                    associatedStoreId: matchedLogUser.associatedStoreId || currentUser.associatedStoreId,
+                  };
+                  setCurrentUser(syncedUser);
+                  try {
+                    localStorage.setItem('prospaces_active_user', JSON.stringify(syncedUser));
+                  } catch {}
+                }
+              }
+            }
+          }
 
           // If uncompleted deliveries were automatically rolled over, sync the updated schedule to Supabase
           if (movedCount > 0) {
@@ -2329,9 +2415,15 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
     }
   };
 
-  // Fleet handlers
+  const isCurrentAdminUser = (): boolean => {
+    if (!currentUser) return false;
+    const norm = String(currentUser.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    return ['admin', 'super_admin', 'superadmin'].includes(norm) || userHasRole(currentUser, 'Admin') || userHasRole(currentUser, 'SUPER_ADMIN');
+  };
+
+  // Fleet handlers (Admin only)
   const handleAddTruck = async (newTruck: Truck) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     lastMutationTimeRef.current = Date.now();
     const truckWithTenant: Truck = {
       ...newTruck,
@@ -2359,7 +2451,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
   const handleUpdateTruck = async (updatedTruck: Truck) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     lastMutationTimeRef.current = Date.now();
     const truckWithTenant: Truck = {
       ...updatedTruck,
@@ -2386,7 +2478,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
   const handleDeleteTruck = async (id: string) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     const updated = trucks.filter(t => t.id !== id);
     setTrucks(updated);
     setSyncStatus('SYNCING');
@@ -2409,23 +2501,23 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
     }
   };
 
-  // Branch / Store handlers
+  // Branch / Store handlers (Admin only)
   const handleAddBranch = async (newBranch: Branch) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     const updated = [...branches, newBranch];
     setBranches(updated);
     await syncStateToSupabase(currentTenant.id, deliveries, trucks, updated, users);
   };
 
   const handleUpdateBranch = async (updatedBranch: Branch) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     const updated = branches.map(b => b.id === updatedBranch.id ? updatedBranch : b);
     setBranches(updated);
     await syncStateToSupabase(currentTenant.id, deliveries, trucks, updated, users);
   };
 
   const handleDeleteBranch = async (id: string) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     const updated = branches.filter(b => b.id !== id);
     setBranches(updated);
     setSyncStatus('SYNCING');
@@ -2440,7 +2532,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
   const handleUpdateClosureRules = async (rules: SlotClosureRule[]) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     let updatedBranches = [...branches];
     if (updatedBranches.length === 0) {
       updatedBranches = [{ id: 'ALL', name: 'All Stores', type: 'STORE', address: 'Main Center', closureRules: rules }];
@@ -2455,7 +2547,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
   const handleUpdateStoreConfigs = async (configs: Record<string, StoreDeliveryConfig>) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     let updatedBranches = branches.map(b => {
       const configForBranch = configs[b.id] || configs['ALL'];
       if (configForBranch) {
@@ -2497,9 +2589,9 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
     await syncStateToSupabase(tenantId, deliveries, trucks, updatedBranches, users);
   };
 
-  // User handlers
+  // User handlers (Admin only)
   const handleAddUser = async (newUser: User) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     lastMutationTimeRef.current = Date.now();
     const userWithTenant: User = {
       ...newUser,
@@ -2522,7 +2614,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
   const handleUpdateUser = async (updatedUser: User) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     lastMutationTimeRef.current = Date.now();
     const userWithTenant: User = {
       ...updatedUser,
@@ -2545,7 +2637,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
   const handleDeleteUser = async (id: string) => {
-    if (!currentTenant) return;
+    if (!currentTenant || !isCurrentAdminUser()) return;
     const updated = users.filter(u => u.id !== id);
     setUsers(updated);
     setSyncStatus('SYNCING');
@@ -2561,7 +2653,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
 
   // Purge / Clear all operational data for the current tenant to start totally fresh
   const handleClearAllData = async () => {
-    if (!currentTenant || !currentUser) return;
+    if (!currentTenant || !currentUser || !isCurrentAdminUser()) return;
     
     const confirmMessage = `Are you absolutely sure you want to remove all operational test data (Deliveries, Stores, Trucks, and other custom users) for ${currentTenant.name}?\n\nThis will permanently empty all tables in the live database, but your active administrator profile (${currentUser.email}) will be kept so you stay logged in.`;
     
@@ -3007,7 +3099,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   const showDispatcherSpace = isNavAdmin || isNavDispatcher || isNavUser;
   const showPickerSpace = isNavAdmin || isNavDispatcher || isNavPicker;
   const showDriverSpace = isNavAdmin || isNavDispatcher || isNavDriver;
-  const showAdminSpace = isNavAdmin || isNavDispatcher;
+  const showAdminSpace = isNavAdmin;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col font-sans text-gray-800 dark:text-slate-100 antialiased selection:bg-blue-600 selection:text-white w-full max-w-full overflow-x-hidden" id="main-app-container">
@@ -3847,8 +3939,8 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           : 'max-w-[1920px] px-4 sm:px-6 lg:px-8 xl:px-10 py-6 space-y-6'
       }`} id="prospaces-body">
 
-        {/* Secondary Sub-navigation for Fleet Setup */}
-        {['stores', 'trucks', 'gps', 'users'].includes(activeTab) && (
+        {/* Secondary Sub-navigation for Fleet Setup (Admin only) */}
+        {isNavAdmin && ['stores', 'trucks', 'gps', 'users', 'architecture'].includes(activeTab) && (
           <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800 p-1 rounded-xl flex flex-nowrap overflow-x-auto gap-1 shadow-inner w-full scrollbar-none select-none animate-fade-in" id="prospaces-subnav" style={{ WebkitOverflowScrolling: 'touch' }}>
             <button
               onClick={() => setActiveTab('stores')}
@@ -3883,19 +3975,17 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               <MapIcon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
               <span>Map</span>
             </button>
-            {(userHasRole(currentUser, 'Admin') || userHasRole(currentUser, 'SUPER_ADMIN')) && (
-              <button
-                onClick={() => setActiveTab('gps')}
-                className={`flex-1 py-1.5 px-3.5 text-[11px] font-bold rounded-lg flex items-center justify-center space-x-1.5 transition-all shrink-0 whitespace-nowrap ${
-                  activeTab === 'gps'
-                    ? 'bg-white dark:bg-slate-800 text-blue-800 dark:text-blue-400 shadow-xs border border-slate-200/40 dark:border-slate-700'
-                    : 'text-gray-500 dark:text-slate-400 hover:bg-white/50 dark:hover:bg-slate-800/50 hover:text-gray-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <Compass className="h-3.5 w-3.5 text-amber-500 animate-pulse" />
-                <span>Hardware GPS Setup</span>
-              </button>
-            )}
+            <button
+              onClick={() => setActiveTab('gps')}
+              className={`flex-1 py-1.5 px-3.5 text-[11px] font-bold rounded-lg flex items-center justify-center space-x-1.5 transition-all shrink-0 whitespace-nowrap ${
+                activeTab === 'gps'
+                  ? 'bg-white dark:bg-slate-800 text-blue-800 dark:text-blue-400 shadow-xs border border-slate-200/40 dark:border-slate-700'
+                  : 'text-gray-500 dark:text-slate-400 hover:bg-white/50 dark:hover:bg-slate-800/50 hover:text-gray-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Compass className="h-3.5 w-3.5 text-amber-500 animate-pulse" />
+              <span>Hardware GPS Setup</span>
+            </button>
             <button
               onClick={() => setActiveTab('users')}
               className={`flex-1 py-1.5 px-3.5 text-[11px] font-bold rounded-lg flex items-center justify-center space-x-1.5 transition-all shrink-0 whitespace-nowrap ${
@@ -3925,7 +4015,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           {(activeTab === 'telematics' || activeTab === 'dashboard') && (
             <TelematicsDashboard trucks={trucks} branches={branches} />
           )}
-          {activeTab === 'live-dashboard' && (
+          {isNavAdmin && activeTab === 'live-dashboard' && (
             <LiveDashboard 
               deliveries={deliveries} 
               trucks={trucks} 
@@ -3933,7 +4023,8 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               users={users}
             />
           )}
-          {['enterprise-hub', 'inspections', 'fuel', 'safety', 'compliance', 'maintenance', 'routes'].includes(activeTab) && (
+          {((isNavAdmin && ['enterprise-hub', 'safety', 'compliance', 'maintenance', 'routes'].includes(activeTab)) ||
+            ((isNavAdmin || isNavDispatcher || isNavDriver) && ['inspections', 'fuel'].includes(activeTab))) && (
             <EnterpriseHub 
               deliveries={deliveries}
               branches={branches}
@@ -3989,7 +4080,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               onUpdateManualFullTrucks={handleUpdateManualFullTrucks}
             />
           )}
-          {activeTab === 'stores' && (
+          {isNavAdmin && activeTab === 'stores' && (
             <StoresSetup 
               branches={branches}
               onAddBranch={handleAddBranch}
@@ -3999,10 +4090,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
                 acc[b.id] = trucks.filter(t => isTruckAssignedToBranch(t, b)).length;
                 return acc;
               }, {} as Record<string, number>)}
-              readOnly={userHasRole(currentUser, 'Dispatcher') && !userHasRole(currentUser, 'Admin') && !userHasRole(currentUser, 'SUPER_ADMIN')}
+              readOnly={false}
             />
           )}
-          {activeTab === 'trucks' && (
+          {isNavAdmin && activeTab === 'trucks' && (
             <FleetSetup 
               trucks={trucks} 
               branches={branches}
@@ -4010,10 +4101,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               onAddTruck={handleAddTruck} 
               onUpdateTruck={handleUpdateTruck} 
               onDeleteTruck={handleDeleteTruck} 
-              readOnly={userHasRole(currentUser, 'Dispatcher') && !userHasRole(currentUser, 'Admin') && !userHasRole(currentUser, 'SUPER_ADMIN')}
+              readOnly={false}
             />
           )}
-          {activeTab === 'gps' && (
+          {isNavAdmin && activeTab === 'gps' && (
             <GpsSetup 
               trucks={trucks}
               branches={branches}
@@ -4022,14 +4113,14 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               onSelectTab={setActiveTab}
             />
           )}
-          {activeTab === 'users' && (
+          {isNavAdmin && activeTab === 'users' && (
             <UsersSetup 
               users={users}
               branches={branches}
               onAddUser={handleAddUser}
               onUpdateUser={handleUpdateUser}
               onDeleteUser={handleDeleteUser}
-              readOnly={userHasRole(currentUser, 'Dispatcher') && !userHasRole(currentUser, 'Admin') && !userHasRole(currentUser, 'SUPER_ADMIN')}
+              readOnly={false}
             />
           )}
           {activeTab === 'cargo-manifest-report' && (
@@ -4056,7 +4147,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               allowedSegments={['mapping-ui', 'local-folder']}
             />
           )}
-          {activeTab === 'architecture' && (
+          {isNavAdmin && activeTab === 'architecture' && (
             <ArchitectureView 
               branches={branches}
               onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
@@ -4069,7 +4160,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               allowedSegments={['blueprint', 'supabase-db']}
             />
           )}
-          {activeTab === 'tracking-portal' && (
+          {isNavAdmin && activeTab === 'tracking-portal' && (
             <div className="w-full bg-slate-900 min-h-screen">
               <CustomerTrackingPortal isEmbedded={true} />
             </div>

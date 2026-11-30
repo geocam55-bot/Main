@@ -21,6 +21,16 @@ import type { User, UserRole } from '../App';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
 import { setAppSessionToken } from '../utils/server-headers';
 
+const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+
+function normalizeLoginOrgId(orgId?: string | null): string {
+  const trimmed = String(orgId || '').trim();
+  if (!trimmed || trimmed === 'rona_atlantic' || trimmed === 'org_001' || trimmed === 'default-org' || trimmed === 'default_org') {
+    return PRIMARY_ORG_UUID;
+  }
+  return trimmed;
+}
+
 interface MemberLoginProps {
   onLogin: (user: User, token: string, session?: any) => void;
   onBack?: () => void;
@@ -64,14 +74,16 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
       if (typeof result.token === 'string' && result.token.startsWith('hs1.')) {
         setAppSessionToken(result.token);
       }
+      const normOrgId = normalizeLoginOrgId(result.user.tenantId || result.user.organization_id);
       const loggedUser: User = {
         id: result.user.id,
         email: result.user.email || targetEmail,
         role: (result.user.role || 'super_admin') as UserRole,
         full_name: result.user.name || 'George Campbell',
-        organization_id: result.user.tenantId || result.user.organization_id || 'rona_atlantic',
-        organizationId: result.user.tenantId || result.user.organization_id || 'rona_atlantic',
+        organization_id: normOrgId,
+        organizationId: normOrgId,
       };
+      localStorage.setItem('currentOrgId', normOrgId);
       localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
       sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
       sessionStorage.setItem('prospaces_session_active', 'true');
@@ -171,14 +183,15 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
             });
             const authResult = await authResp.json().catch(() => ({}));
             if (authResp.ok && authResult.found && authResult.user && !authResult.error) {
-              const uRole = (authResult.user.role || 'Admin');
+              const uRole = (authResult.user.role || 'standard_user');
+              const normOrgId = normalizeLoginOrgId(authResult.user.tenantId || authResult.user.organization_id);
               const loggedUser: User = {
                 id: authResult.user.id,
                 email: authResult.user.email || email,
                 role: uRole as UserRole,
                 full_name: authResult.user.name || email.split('@')[0],
-                organization_id: authResult.user.tenantId || authResult.user.organization_id || 'rona_atlantic',
-                organizationId: authResult.user.tenantId || authResult.user.organization_id || 'rona_atlantic',
+                organization_id: normOrgId,
+                organizationId: normOrgId,
               };
               if (authResult.session?.access_token && authResult.session?.refresh_token) {
                 try {
@@ -192,6 +205,7 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
               if (appTok) {
                 setAppSessionToken(appTok);
               }
+              localStorage.setItem('currentOrgId', normOrgId);
               localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
               sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
               sessionStorage.setItem('prospaces_session_active', 'true');

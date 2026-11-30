@@ -16,7 +16,7 @@ import {
 import { contactsAPI, projectManagersAPI, bidsAPI, quotesAPI } from '../utils/api';
 import { projectId } from '../utils/supabase/info';
 import { createClient } from '../utils/supabase/client';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import type { User } from '../App';
 import { PermissionGate, PermissionButton } from './PermissionGate';
 import { canAdd, canChange, canDelete, getNormalizedRole } from '../utils/permissions';
@@ -375,7 +375,7 @@ export function Contacts({ user }: ContactsProps) {
     setOwnershipFixResult(null);
     
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       
       // Step 1: Diagnose
       const diagRes = await fetch(

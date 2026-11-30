@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 import { createClient } from '../utils/supabase/client';
 import { emailAPI } from '../utils/api';
 import { buildServerFunctionUrl } from '../utils/server-function-url';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 
 interface EmailQuoteDialogProps {
   open: boolean;
@@ -184,7 +184,7 @@ export function EmailQuoteDialog({ open, onOpenChange, quote, orgSettings, onSuc
       const supabase = createClient();
 
       const sendEmailRequest = async (tokenOverride?: string) => {
-        const headers = await getServerHeaders(
+        const headers = await getEdgeFunctionHeaders(
           tokenOverride ? { 'X-User-Token': tokenOverride } : undefined,
         );
         const response = await fetch(buildServerFunctionUrl('/email-send'), {

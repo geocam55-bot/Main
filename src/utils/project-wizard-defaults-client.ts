@@ -1,8 +1,30 @@
 import { createClient } from './supabase/client';
-import { getServerHeaders } from './server-headers';
+import { getEdgeFunctionHeaders, getServerHeaders } from './server-headers';
 import { buildServerFunctionUrl } from './server-function-url';
 
 const supabase = createClient();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function fetchWizardApi(path: string, init?: RequestInit): Promise<Response | null> {
+  try {
+    const serverHeaders = await getServerHeaders();
+    const res = await fetch(`/api${path}`, {
+      ...init,
+      headers: { ...serverHeaders, ...(init?.headers as Record<string, string> | undefined) },
+      credentials: 'same-origin',
+    });
+    if (res.ok) return res;
+  } catch {}
+  try {
+    const edgeHeaders = await getEdgeFunctionHeaders();
+    return await fetch(buildServerFunctionUrl(path), {
+      ...init,
+      headers: { ...edgeHeaders, ...(init?.headers as Record<string, string> | undefined) },
+    });
+  } catch {
+    return null;
+  }
+}
 
 export interface ProjectWizardDefault {
   id?: string;
@@ -28,10 +50,10 @@ export async function getProjectWizardDefaults(organizationId: string): Promise<
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 5000);
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/project-wizard-defaults?organization_id=${encodeURIComponent(organizationId)}`);
-    const res = await fetch(url, { headers, signal: controller.signal });
-    if (res.ok) {
+    const res = await fetchWizardApi(`/project-wizard-defaults?organization_id=${encodeURIComponent(organizationId)}`, {
+      signal: controller.signal,
+    });
+    if (res?.ok) {
       const data = await res.json();
       if (Array.isArray(data.defaults)) {
         return data.defaults;
@@ -64,14 +86,11 @@ export const getProjectWizardDefaultsRaw = getProjectWizardDefaults;
 
 export async function upsertProjectWizardDefault(config: ProjectWizardDefault): Promise<boolean> {
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl('/project-wizard-defaults');
-    const res = await fetch(url, {
+    const res = await fetchWizardApi('/project-wizard-defaults', {
       method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
     });
-    if (res.ok) {
+    if (res?.ok) {
       return true;
     }
   } catch (err) {
@@ -90,13 +109,10 @@ export async function upsertProjectWizardDefault(config: ProjectWizardDefault): 
 
 export async function deleteProjectWizardDefault(id: string): Promise<boolean> {
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/project-wizard-defaults/${id}`);
-    const res = await fetch(url, {
+    const res = await fetchWizardApi(`/project-wizard-defaults/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers,
     });
-    if (res.ok) {
+    if (res?.ok) {
       return true;
     }
   } catch (err) {
@@ -122,15 +138,48 @@ export async function getInventoryItemsForDropdown(
   const activeOrgId = (organizationId && organizationId !== 'default-org') ? organizationId : PRIMARY_ORG_ID;
   const orgsToTry = Array.from(new Set([activeOrgId, PRIMARY_ORG_ID, organizationId].filter(Boolean)));
 
-  // 1. If specific itemIds are requested, fetch them directly in chunks and fall back to server endpoint for any missing IDs
+  // 1. If specific itemIds are requested, fetch valid UUIDs directly in chunks and fall back to server endpoint for any missing IDs
   if (itemIds && itemIds.length > 0) {
-    const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
+    const uniqueIds = Array.from(new Set(itemIds.map((id) => String(id || '').trim()).filter((id) => UUID_REGEX.test(id))));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
     const foundById = new Map<string, InventoryItem>();
 
-    // Chunked direct query (UUIDs are globally unique)
+    // Server first (authoritative under RLS ON)
     const CHUNK_SIZE = 150;
-    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
-      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    try {
+      for (const orgId of orgsToTry) {
+        const stillMissing = uniqueIds.filter((id) => !foundById.has(id));
+        if (stillMissing.length === 0) break;
+        for (let i = 0; i < stillMissing.length; i += CHUNK_SIZE) {
+          const chunk = stillMissing.slice(i, i + CHUNK_SIZE);
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          try {
+            const res = await fetchWizardApi(
+              `/project-wizard-inventory/${encodeURIComponent(orgId)}?ids=${encodeURIComponent(chunk.join(','))}`,
+              { signal: controller.signal }
+            );
+            if (res?.ok) {
+              const payload = await res.json();
+              if (Array.isArray(payload?.items)) {
+                payload.items.forEach((item: InventoryItem) => foundById.set(item.id, item));
+              }
+            }
+          } finally {
+            clearTimeout(timeoutId);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[project-wizard-defaults] Server itemIds inventory query failed:', err);
+    }
+
+    // Fallback direct query for any still-missing UUIDs
+    const missingIds = uniqueIds.filter((id) => !foundById.has(id));
+    for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+      const chunk = missingIds.slice(i, i + CHUNK_SIZE);
       try {
         const { data, error } = await supabase
           .from('inventory')
@@ -141,40 +190,7 @@ export async function getInventoryItemsForDropdown(
           data.forEach((item) => foundById.set(item.id, item));
         }
       } catch (err) {
-        console.warn('[project-wizard-defaults] Direct itemIds inventory query failed:', err);
-      }
-    }
-
-    // Server fallback for any IDs not returned by client Supabase (e.g. RLS restrictions)
-    const missingIds = uniqueIds.filter((id) => !foundById.has(id));
-    if (missingIds.length > 0) {
-      try {
-        const headers = await getServerHeaders();
-        for (const orgId of orgsToTry) {
-          const stillMissing = uniqueIds.filter((id) => !foundById.has(id));
-          if (stillMissing.length === 0) break;
-          for (let i = 0; i < stillMissing.length; i += CHUNK_SIZE) {
-            const chunk = stillMissing.slice(i, i + CHUNK_SIZE);
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 5000);
-            try {
-              const url = buildServerFunctionUrl(
-                `/project-wizard-inventory/${encodeURIComponent(orgId)}?ids=${encodeURIComponent(chunk.join(','))}`
-              );
-              const res = await fetch(url, { headers, signal: controller.signal });
-              if (res.ok) {
-                const payload = await res.json();
-                if (Array.isArray(payload?.items)) {
-                  payload.items.forEach((item: InventoryItem) => foundById.set(item.id, item));
-                }
-              }
-            } finally {
-              clearTimeout(timeoutId);
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('[project-wizard-defaults] Server itemIds inventory fallback failed:', err);
+        console.warn('[project-wizard-defaults] Direct itemIds inventory fallback failed:', err);
       }
     }
 
@@ -183,14 +199,14 @@ export async function getInventoryItemsForDropdown(
 
   // 2. Full dropdown list: try service-role server endpoint first (paginates all org inventory & bypasses RLS)
   try {
-    const headers = await getServerHeaders();
     for (const orgId of orgsToTry) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
       try {
-        const url = buildServerFunctionUrl(`/project-wizard-inventory/${encodeURIComponent(orgId)}`);
-        const res = await fetch(url, { headers, signal: controller.signal });
-        if (res.ok) {
+        const res = await fetchWizardApi(`/project-wizard-inventory/${encodeURIComponent(orgId)}`, {
+          signal: controller.signal,
+        });
+        if (res?.ok) {
           const payload = await res.json();
           if (Array.isArray(payload?.items) && payload.items.length > 0) {
             return payload.items;
@@ -252,10 +268,10 @@ export async function getOrgConversionFactors(organizationId: string): Promise<R
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 5000);
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/org-conversion-factors/${organizationId}`);
-    const res = await fetch(url, { headers, signal: controller.signal });
-    if (res.ok) {
+    const res = await fetchWizardApi(`/org-conversion-factors/${encodeURIComponent(organizationId)}`, {
+      signal: controller.signal,
+    });
+    if (res?.ok) {
       const data = await res.json();
       return data.conversionFactors || {};
     }
@@ -273,14 +289,11 @@ export async function saveOrgConversionFactors(
 ): Promise<boolean> {
   if (!organizationId) return false;
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/org-conversion-factors/${organizationId}`);
-    const res = await fetch(url, {
+    const res = await fetchWizardApi(`/org-conversion-factors/${encodeURIComponent(organizationId)}`, {
       method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversionFactors }),
     });
-    return res.ok;
+    return Boolean(res?.ok);
   } catch (err) {
     console.warn('[project-wizard-defaults] Failed to save org conversion factors:', err);
     return false;
@@ -293,10 +306,8 @@ export async function getUserDefaults(
 ): Promise<Record<string, string>> {
   if (!userId || !organizationId) return {};
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/user-planner-defaults/${organizationId}/${userId}`);
-    const res = await fetch(url, { headers });
-    if (res.ok) {
+    const res = await fetchWizardApi(`/user-planner-defaults/${encodeURIComponent(organizationId)}/${encodeURIComponent(userId)}`);
+    if (res?.ok) {
       const data = await res.json();
       return data.defaults || {};
     }
@@ -313,14 +324,11 @@ export async function saveUserDefaults(
 ): Promise<boolean> {
   if (!userId || !organizationId) return false;
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/user-planner-defaults/${organizationId}/${userId}`);
-    const res = await fetch(url, {
+    const res = await fetchWizardApi(`/user-planner-defaults/${encodeURIComponent(organizationId)}/${encodeURIComponent(userId)}`, {
       method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ defaults }),
     });
-    return res.ok;
+    return Boolean(res?.ok);
   } catch (err) {
     console.warn('[project-wizard-defaults] Failed to save user defaults:', err);
     return false;
@@ -333,13 +341,10 @@ export async function deleteUserDefaults(
 ): Promise<boolean> {
   if (!userId || !organizationId) return false;
   try {
-    const headers = await getServerHeaders();
-    const url = buildServerFunctionUrl(`/user-planner-defaults/${organizationId}/${userId}`);
-    const res = await fetch(url, {
+    const res = await fetchWizardApi(`/user-planner-defaults/${encodeURIComponent(organizationId)}/${encodeURIComponent(userId)}`, {
       method: 'DELETE',
-      headers,
     });
-    return res.ok;
+    return Boolean(res?.ok);
   } catch (err) {
     console.warn('[project-wizard-defaults] Failed to delete user defaults:', err);
     return false;

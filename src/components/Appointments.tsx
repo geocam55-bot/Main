@@ -3,7 +3,7 @@ import { appointmentsAPI } from '../utils/api';
 import { CalendarAccountSetup } from './CalendarAccountSetup';
 import { createClient } from '../utils/supabase/client';
 import { projectId } from '../utils/supabase/info';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import { toast } from 'sonner@2.0.3';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -280,7 +280,7 @@ export function Appointments({ user }: AppointmentsProps) {
 
   const loadCalendarAccounts = async () => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/calendar-accounts`, { headers });
       if (!res.ok) { return; }
       const json = await res.json();
@@ -296,7 +296,7 @@ export function Appointments({ user }: AppointmentsProps) {
     if (calendarAccounts.length === 0) { toast.error('No calendar accounts connected'); return; }
     setIsSyncing(true);
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       for (const account of calendarAccounts) {
         try {
           const res = await fetch(

@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from './ui/alert';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { AlertCircle, Ban, Eye, Pencil, RefreshCw, Save, Shield } from 'lucide-react';
 import { createClient } from '../utils/supabase/client';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import { projectId } from '../utils/supabase/info';
 import { toast } from 'sonner@2.0.3';
 import { PermissionsTableSetup } from './PermissionsTableSetup';
@@ -147,7 +147,7 @@ export function PermissionsManager({ userRole }: PermissionsManagerProps) {
     try {
       // First try KV (same source used at runtime by initializePermissions)
       const orgId = localStorage.getItem('currentOrgId');
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       console.log('[PermissionsManager] Attempting KV load. orgId:', orgId, 'hasToken:', !!headers['X-User-Token']);
       if (orgId && headers['X-User-Token']) {
         const response = await fetch(`${SERVER_BASE}/permissions?organization_id=${encodeURIComponent(orgId)}`, {
@@ -313,7 +313,7 @@ export function PermissionsManager({ userRole }: PermissionsManagerProps) {
         console.log('[PermissionsManager] Syncing to KV. Total merged permissions count:', mergedPerms.length);
         if (mergedPerms.length > 0) {
           const orgId = localStorage.getItem('currentOrgId') || 'org_001';
-          const headers = await getServerHeaders();
+          const headers = await getEdgeFunctionHeaders();
           if (headers['X-User-Token']) {
             console.log('[PermissionsManager] PUT to KV endpoint:', `${SERVER_BASE}/permissions`);
             const response = await fetch(`${SERVER_BASE}/permissions`, {

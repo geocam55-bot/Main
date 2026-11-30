@@ -34,6 +34,14 @@ function normalizeITOrgId(orgId?: string | null): string {
   return trimmed;
 }
 
+function sanitizeCachedUser<T extends { avatar_url?: string }>(u: T): T {
+  if (typeof u.avatar_url === 'string' && u.avatar_url.length > 16384) {
+    const { avatar_url: _omitted, ...rest } = u;
+    return rest as T;
+  }
+  return u;
+}
+
 type LoginDestination = 'it' | 'crm';
 
 interface ITLoginProps {
@@ -174,8 +182,9 @@ export function ITLogin({ onLogin }: ITLoginProps) {
               };
 
               localStorage.setItem('currentOrgId', normOrgId);
-              localStorage.setItem('prospaces_cached_user', JSON.stringify(loggedUser));
-              localStorage.setItem('prospaces_active_user', JSON.stringify({ ...loggedUser, name: loggedUser.full_name }));
+              const safeCachedUser = sanitizeCachedUser(loggedUser);
+              localStorage.setItem('prospaces_cached_user', JSON.stringify(safeCachedUser));
+              localStorage.setItem('prospaces_active_user', JSON.stringify({ ...safeCachedUser, name: safeCachedUser.full_name }));
               localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
               sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
               sessionStorage.setItem('prospaces_session_active', 'true');
@@ -294,8 +303,9 @@ export function ITLogin({ onLogin }: ITLoginProps) {
         // non-critical
       }
 
-      localStorage.setItem('prospaces_cached_user', JSON.stringify(user));
-      localStorage.setItem('prospaces_active_user', JSON.stringify({ ...user, name: user.full_name }));
+      const safeCachedUser = sanitizeCachedUser(user);
+      localStorage.setItem('prospaces_cached_user', JSON.stringify(safeCachedUser));
+      localStorage.setItem('prospaces_active_user', JSON.stringify({ ...safeCachedUser, name: safeCachedUser.full_name }));
       localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
       sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
       sessionStorage.setItem('prospaces_session_active', 'true');

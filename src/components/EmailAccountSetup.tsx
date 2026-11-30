@@ -10,7 +10,7 @@ import { Mail, CheckCircle, AlertCircle, Info, Loader2, ExternalLink } from 'luc
 import { toast } from 'sonner@2.0.3';
 import { createClient } from '../utils/supabase/client';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 
 interface EmailAccountSetupProps {
   isOpen: boolean;
@@ -52,7 +52,7 @@ async function findActiveFunctionName(supabaseUrl: string, accessToken?: string)
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 2000);
 
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(url, {
       method: 'GET',
       headers,

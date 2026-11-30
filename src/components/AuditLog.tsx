@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import type { User } from '../App';
 import { projectId } from '../utils/supabase/info';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import { useDebounce } from '../utils/useDebounce';
 import { AuditLogModuleHelp } from './AuditLogModuleHelp';
 
@@ -143,7 +143,7 @@ export function AuditLog({ user, embedded = false }: AuditLogProps) {
     setIsLoading(true);
     setError(null);
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const params = new URLSearchParams();
       params.set('page', currentPage.toString());
       params.set('page_size', '50');
@@ -175,7 +175,7 @@ export function AuditLog({ user, embedded = false }: AuditLogProps) {
 
   const fetchStats = useCallback(async () => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(`${SERVER_BASE}/audit-logs/stats`, { headers });
       if (res.ok) {
         const json = await res.json();
@@ -202,7 +202,7 @@ export function AuditLog({ user, embedded = false }: AuditLogProps) {
   const handleExport = async () => {
     setIsExporting(true);
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const params = new URLSearchParams();
       if (filterAction && filterAction !== 'all') params.set('action', filterAction);
       if (filterResourceType && filterResourceType !== 'all') params.set('resource_type', filterResourceType);

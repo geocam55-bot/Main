@@ -34,17 +34,18 @@ function syncLogisticsUserSession(userObj: any) {
     const isGeorge = email.toLowerCase().includes('george.campbell') || id === 'USR-10524';
     const role = (userObj.role === 'SUPER_ADMIN' || userObj.role === 'Super_Admin' || userObj.role === 'super_admin' || email === 'superadmin@prospaces.com') && !isGeorge
       ? "SUPER_ADMIN"
-      : ((userObj.role === 'admin' || userObj.role === 'Admin' || isGeorge) ? "Admin" : (userObj.role || "Admin"));
+      : ((userObj.role === 'admin' || userObj.role === 'Admin' || isGeorge) ? "Admin" : (userObj.role || "User"));
 
-    if (!currentActive || currentActive.email !== email || currentActive.id !== id) {
+    if (!currentActive || currentActive.email !== email || currentActive.id !== id || currentActive.role !== role) {
       localStorage.setItem('prospaces_active_user', JSON.stringify({
         id,
         name,
         email,
         role,
+        ...(Array.isArray(userObj.roles) ? { roles: userObj.roles } : {}),
         phone: userObj.phone || "(902) 555-0199",
         status: "Active",
-        associatedStoreId: "DC-WINAMILL"
+        associatedStoreId: userObj.associatedStoreId || "DC-WINAMILL"
       }));
     }
   } catch (e) {
@@ -57,30 +58,18 @@ function LogisticsEntryApp() {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(() => {
     try {
-      sessionStorage.setItem('accessed_from_crm', 'true');
-      sessionStorage.setItem('prospaces_session_active', 'true');
-
       const cached = localStorage.getItem('prospaces_cached_user') || localStorage.getItem('prospaces_active_user');
       const parsed = cached ? JSON.parse(cached) : null;
-      if (parsed) {
+      if (parsed && (parsed.email || parsed.id)) {
+        sessionStorage.setItem('accessed_from_crm', 'true');
+        sessionStorage.setItem('prospaces_session_active', 'true');
         syncLogisticsUserSession(parsed);
         return parsed;
       }
     } catch {
       // fallback
     }
-    const defaultUser = {
-      id: "USR-57008",
-      name: "George Campbell",
-      email: "george.campbell@ronaatlantic.ca",
-      role: "Admin" as UserRole,
-      phone: "(902) 555-0199",
-      status: "Active",
-      associatedStoreId: "DC-WINAMILL",
-      organization_id: "rona_atlantic"
-    };
-    syncLogisticsUserSession(defaultUser);
-    return defaultUser;
+    return null;
   });
 
   const [, setAccessToken] = useState<string | undefined>();
@@ -207,7 +196,7 @@ function LogisticsEntryApp() {
         profile = {
           id: session.user.id,
           email: session.user.email,
-          role: session.user.user_metadata?.role || user?.role || 'admin',
+          role: session.user.user_metadata?.role || user?.role || 'standard_user',
           name: session.user.user_metadata?.name || session.user.user_metadata?.full_name || user?.full_name || session.user.email?.split('@')[0],
           avatar_url: session.user.user_metadata?.avatar_url || user?.avatar_url,
           organization_id: session.user.user_metadata?.organization_id || user?.organization_id || 'org_001',
@@ -216,8 +205,25 @@ function LogisticsEntryApp() {
 
       if (profile) {
         const emailLower = (profile.email || '').toLowerCase();
-        if (emailLower.includes('george.campbell') || emailLower.includes('geocam') || emailLower.includes('ronadartmouth') || emailLower.includes('ronaatlantic') || emailLower.includes('superadmin')) {
+        if (emailLower === 'superadmin@prospaces.com' || emailLower === 'george.campbell@prospaces.com' || emailLower === 'geocam55@gmail.com') {
+          profile.role = 'SUPER_ADMIN';
+        } else if (emailLower.includes('george.campbell') || emailLower.includes('geocam')) {
           profile.role = 'Admin';
+        } else if (!profile.role || profile.role === 'standard_user' || String(profile.role).toLowerCase() === 'user') {
+          try {
+            const { data: logRows } = await supabase
+              .from('users')
+              .select('role, phone, status, "tenantId"')
+              .ilike('email', emailLower)
+              .limit(5);
+            const activeRow = (logRows || []).find((r: any) => String(r?.status || 'Active').trim().toLowerCase() !== 'inactive') || logRows?.[0];
+            if (activeRow) {
+              const rowRole = String(activeRow.role || '').trim();
+              if (rowRole && !['admin', 'super_admin'].includes(rowRole.toLowerCase().replace(/[\s-]+/g, '_'))) {
+                profile.role = rowRole;
+              }
+            }
+          } catch {}
         }
 
         if (profile.organization_id) {

@@ -48,6 +48,7 @@ import {
 import type { User } from '../App';
 import { tenantsAPI, settingsAPI } from '../utils/api';
 import { createClient } from '../utils/supabase/client';
+import { getServerHeaders } from '../utils/server-headers';
 import { DEFAULT_PRICE_TIER_LABELS, type PriceTierLabels, getPriceTierLabel, getActivePriceLevels, AVAILABLE_MODULES } from '../lib/global-settings';
 import { buildCustomText, downloadTextFile, type CustomExportField, type CustomExportTemplate } from '../utils/export-engine';
 
@@ -296,101 +297,58 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
   const [isRemovingDuplicates, setIsRemovingDuplicates] = useState(false);
   const [isRemovingUndefined, setIsRemovingUndefined] = useState(false);
 
-  const runReindex = async () => {
-    setIsReindexing(true);
-    const toastId = toast.loading('Reindexing database tables...');
+  const runMaintenanceAction = async (
+    action: 'reindex' | 'remove-duplicates' | 'remove-undefined',
+    loadingText: string,
+    successText: string,
+    setBusy: React.Dispatch<React.SetStateAction<boolean>>
+  ) => {
+    setBusy(true);
+    const toastId = toast.loading(loadingText);
     try {
-      const supabase = createClient();
-      const sql = `REINDEX TABLE public.inventory; REINDEX TABLE public.contacts;`;
-      
-      let { error } = await supabase.rpc('exec_sql', { sql });
-      if (error) {
-        const fallback = await supabase.rpc('execute_sql_query', { sql_text: sql });
-        error = fallback.error;
-      }
-
-      if (error) {
-        console.error('Reindex database error:', error);
-        toast.error(`Reindex failed: ${error.message || 'Unknown database error'}`, { id: toastId });
+      const headers = await getServerHeaders();
+      const resp = await fetch('/api/settings/maintenance', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ action, organization_id: resolvedOrganizationId }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json.success) {
+        toast.error(json?.error || `Operation failed (${resp.status})`, { id: toastId });
       } else {
-        toast.success('Database tables reindexed successfully!', { id: toastId });
+        toast.success(json?.message || successText, { id: toastId });
       }
     } catch (err: any) {
-      console.error('Reindex error:', err);
       toast.error(`Failed to execute: ${err.message || err}`, { id: toastId });
     } finally {
-      setIsReindexing(false);
+      setBusy(false);
     }
   };
 
-  const runRemoveDuplicates = async () => {
-    setIsRemovingDuplicates(true);
-    const toastId = toast.loading('Removing duplicate records...');
-    try {
-      const supabase = createClient();
-      const sql = `
-        DELETE FROM public.inventory 
-        WHERE id IN (
-          SELECT id 
-          FROM (
-            SELECT id, ROW_NUMBER() OVER (PARTITION BY LOWER(TRIM(sku)) ORDER BY id ASC) as row_num 
-            FROM public.inventory 
-            WHERE sku IS NOT NULL AND TRIM(sku) != ''
-          ) t 
-          WHERE t.row_num > 1
-        );
-      `;
-      
-      let { error } = await supabase.rpc('exec_sql', { sql });
-      if (error) {
-        const fallback = await supabase.rpc('execute_sql_query', { sql_text: sql });
-        error = fallback.error;
-      }
+  const runReindex = () =>
+    runMaintenanceAction(
+      'reindex',
+      'Reindexing database tables...',
+      'Database tables reindexed successfully!',
+      setIsReindexing
+    );
 
-      if (error) {
-        console.error('Remove duplicates database error:', error);
-        toast.error(`Remove duplicates failed: ${error.message || 'Unknown database error'}`, { id: toastId });
-      } else {
-        toast.success('Duplicate inventory records removed successfully!', { id: toastId });
-      }
-    } catch (err: any) {
-      console.error('Remove duplicates error:', err);
-      toast.error(`Failed to execute: ${err.message || err}`, { id: toastId });
-    } finally {
-      setIsRemovingDuplicates(false);
-    }
-  };
+  const runRemoveDuplicates = () =>
+    runMaintenanceAction(
+      'remove-duplicates',
+      'Removing duplicate records...',
+      'Duplicate records removed successfully!',
+      setIsRemovingDuplicates
+    );
 
-  const runRemoveUndefined = async () => {
-    setIsRemovingUndefined(true);
-    const toastId = toast.loading('Removing "UNDEFINED" SKU records...');
-    try {
-      const supabase = createClient();
-      const sql = `
-        DELETE FROM public.inventory 
-        WHERE (sku IS NOT NULL AND LOWER(TRIM(sku)) = 'undefined') 
-           OR (description IS NOT NULL AND LOWER(TRIM(description)) = 'undefined');
-      `;
-      
-      let { error } = await supabase.rpc('exec_sql', { sql });
-      if (error) {
-        const fallback = await supabase.rpc('execute_sql_query', { sql_text: sql });
-        error = fallback.error;
-      }
-
-      if (error) {
-        console.error('Remove undefined database error:', error);
-        toast.error(`Remove undefined failed: ${error.message || 'Unknown database error'}`, { id: toastId });
-      } else {
-        toast.success('Undefined SKU inventory records removed successfully!', { id: toastId });
-      }
-    } catch (err: any) {
-      console.error('Remove undefined error:', err);
-      toast.error(`Failed to execute: ${err.message || err}`, { id: toastId });
-    } finally {
-      setIsRemovingUndefined(false);
-    }
-  };
+  const runRemoveUndefined = () =>
+    runMaintenanceAction(
+      'remove-undefined',
+      'Removing "UNDEFINED" SKU records...',
+      'Undefined SKU inventory records removed successfully!',
+      setIsRemovingUndefined
+    );
   const [alert, setAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [showDatabaseWarning, setShowDatabaseWarning] = useState(false);
   const [showLayoutDialog, setShowLayoutDialog] = useState(false);
@@ -829,32 +787,35 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
   const handlePrintTemplate = async (template: CustomExportTemplate) => {
     setIsPrintingId(template.id);
     try {
-      const supabase = createClient();
-      let orgId = resolvedOrganizationId;
-      
-      if (!orgId) {
-        const { data: { user: authUser } } = await supabase.auth.getUser();
-        if (authUser) {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('organization_id')
-            .eq('id', authUser.id)
-            .single();
-          if (profile?.organization_id) {
-            orgId = profile.organization_id;
-          }
-        }
-      }
-
+      const orgId = resolvedOrganizationId;
       let fetchedRows: any[] = [];
       if (orgId) {
-        const { data: inventoryData, error } = await supabase
-          .from('inventory')
-          .select('*')
-          .eq('organization_id', orgId)
-          .limit(10);
-        
-        if (!error && inventoryData && inventoryData.length > 0) {
+        let inventoryData: any[] | null = null;
+        try {
+          const headers = await getServerHeaders();
+          const resp = await fetch(`/api/settings/sample-inventory?organization_id=${encodeURIComponent(orgId)}`, {
+            headers,
+            credentials: 'same-origin',
+          });
+          if (resp.ok) {
+            const payload = await resp.json().catch(() => ({}));
+            if (Array.isArray(payload?.items)) {
+              inventoryData = payload.items;
+            }
+          }
+        } catch {}
+
+        if (!inventoryData) {
+          const supabase = createClient();
+          const { data } = await supabase
+            .from('inventory')
+            .select('*')
+            .eq('organization_id', orgId)
+            .limit(10);
+          inventoryData = data;
+        }
+
+        if (inventoryData && inventoryData.length > 0) {
           fetchedRows = inventoryData.map((item, idx) => {
             const rawPrice = item.unit_price || item.price || 0;
             const price = typeof rawPrice === 'number' ? rawPrice / 100 : 0;

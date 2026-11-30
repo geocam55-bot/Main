@@ -38,6 +38,11 @@ vi.mock('../utils/server-headers', () => ({
     'X-User-Token': 'test-token',
     ...extraHeaders,
   })),
+  getEdgeFunctionHeaders: vi.fn().mockImplementation(async (extraHeaders: Record<string, string> = {}) => ({
+    'Content-Type': 'application/json',
+    'X-User-Token': 'test-token',
+    ...extraHeaders,
+  })),
 }));
 
 vi.mock('sonner', () => ({

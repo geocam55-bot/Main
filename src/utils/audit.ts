@@ -10,7 +10,7 @@
  *   await logAuditEvent({ action: 'create', resourceType: 'contact', resourceId: contact.id, description: 'Created new contact' });
  */
 
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import { projectId } from './supabase/info';
 
 const SERVER_BASE = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
@@ -31,7 +31,7 @@ export interface AuditEventParams {
  */
 export async function logAuditEvent(params: AuditEventParams): Promise<void> {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const body = {
       action: params.action,
       resource_type: params.resourceType,

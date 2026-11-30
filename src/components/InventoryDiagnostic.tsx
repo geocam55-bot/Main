@@ -141,9 +141,16 @@ export function InventoryDiagnostic({ user }: InventoryDiagnosticProps) {
 
     if (hasValidJwt(headers)) {
       try {
+        const edgeHeaders: Record<string, string> = {
+          'Authorization': headers['Authorization'] || `Bearer ${publicAnonKey}`,
+          'Content-Type': headers['Content-Type'] || 'application/json',
+        };
+        if (headers['X-User-Token']) {
+          edgeHeaders['X-User-Token'] = headers['X-User-Token'];
+        }
         const edgeRes = await fetch(`${baseUrl}/${endpoint}`, {
           method: 'POST',
-          headers,
+          headers: edgeHeaders,
           body: bodyStr,
         });
         if (edgeRes.ok) {
@@ -157,16 +164,10 @@ export function InventoryDiagnostic({ user }: InventoryDiagnosticProps) {
       }
     }
 
-    const localHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (headers['X-User-Token']) {
-      localHeaders['X-User-Token'] = headers['X-User-Token'];
-    }
-
     return fetch(`${localBaseUrl}/${endpoint}`, {
       method: 'POST',
-      headers: localHeaders,
+      headers,
+      credentials: 'same-origin',
       body: bodyStr,
     });
   };

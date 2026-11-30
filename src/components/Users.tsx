@@ -27,7 +27,7 @@ import { FindMissingUser } from './FindMissingUser';
 import { FixInvalidOrgIds } from './FixInvalidOrgIds';
 import { InvalidOrgIdAlert } from './InvalidOrgIdAlert';
 import { createClient } from '../utils/supabase/client';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import { toast } from 'sonner@2.0.3';
 import { useDebounce } from '../utils/useDebounce';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
@@ -455,7 +455,7 @@ export function Users({ user, organization, onOrganizationUpdate }: UsersProps) 
     setIsSyncingMissing(true);
     setMissingUsersResult(null);
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const orgId = user.organizationId;
       const res = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/profiles/find-missing?organization_id=${encodeURIComponent(orgId)}`,
@@ -484,7 +484,7 @@ export function Users({ user, organization, onOrganizationUpdate }: UsersProps) 
   // Fix missing/wrong-org profiles
   const handleFixMissingUsers = async (usersToFix: any[]) => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/profiles/fix-missing`,
         {

@@ -147,8 +147,8 @@ export async function ensureUserProfile(userId: string) {
           // Email belongs to different user - CRITICAL FIX: Call server endpoint to fix profile mismatch
           
           try {
-            const { getServerHeaders } = await import('./server-headers');
-            const headers = await getServerHeaders();
+            const { getEdgeFunctionHeaders } = await import('./server-headers');
+            const headers = await getEdgeFunctionHeaders();
             const response = await fetch(
               `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/fix-profile-mismatch`,
               {

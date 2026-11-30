@@ -67,7 +67,7 @@ const normalizeExpressOrgId = (rawOrg: any): string => {
   if (!s || s === 'rona_atlantic' || s === 'org_001') return DEFAULT_ORG_UUID;
   return s;
 };
-const getPrivilegedDb = (req?: express.Request) => getSupabase(req) || supabase;
+const getPrivilegedDb = (req?: express.Request) => getSupabase(req, true) || supabase;
 
 if (!process.env.__PROSPACES_RUNTIME_SECRET) {
   process.env.__PROSPACES_RUNTIME_SECRET = 'prospaces-stable-fallback-secret-2026';
@@ -81,8 +81,9 @@ async function saveVirtualFileServer(fileName: string, base64Content: string, ta
 
     // Only mirror file content into kv_store_8405be07 for files <= 1.5MB to avoid Postgres statement_timeout
     // Larger files are served directly from LOCAL_DRIVE_DIR / ONEDRIVE_DIR on disk via loadVirtualFileServer.
+    const adminDb = getPrivilegedDb();
     if (byteSize <= 1.5 * 1024 * 1024) {
-      const { error: upsertErr } = await supabase.from('kv_store_8405be07').upsert({
+      const { error: upsertErr } = await adminDb.from('kv_store_8405be07').upsert({
         key: `import_export_file_content:${fileName}`,
         value: {
           name: fileName,
@@ -102,7 +103,7 @@ async function saveVirtualFileServer(fileName: string, base64Content: string, ta
 
     // Always keep lightweight directory listing metadata in sync
     const catKey = target === "onedrive" ? "import_export_onedrive_files" : "import_export_local_files";
-    const { data: catData } = await supabase.from('kv_store_8405be07').select('value').eq('key', catKey).maybeSingle();
+    const { data: catData } = await adminDb.from('kv_store_8405be07').select('value').eq('key', catKey).maybeSingle();
     let currentFiles = Array.isArray(catData?.value) ? catData.value : [];
     currentFiles = currentFiles.filter((f: any) => f.name !== fileName);
     currentFiles.push({
@@ -111,7 +112,7 @@ async function saveVirtualFileServer(fileName: string, base64Content: string, ta
       lastModified: new Date().toISOString(),
       extension: ext
     });
-    await supabase.from('kv_store_8405be07').upsert({
+    await adminDb.from('kv_store_8405be07').upsert({
       key: catKey,
       value: currentFiles
     });
@@ -187,7 +188,7 @@ function parseCsvRecordsServer(rawText: string): any[] {
 
 async function loadVirtualFileServer(fileName: string) {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await getPrivilegedDb()
       .from('kv_store_8405be07')
       .select('value')
       .eq('key', `import_export_file_content:${fileName}`)
@@ -703,7 +704,7 @@ async function resolveMicrosoftAccessToken(
 
         const kvValue = { ...account };
         delete kvValue.kvKey;
-        await supabase.from('kv_store_8405be07').upsert({
+        await getPrivilegedDb().from('kv_store_8405be07').upsert({
           key: account.kvKey,
           value: kvValue,
         });
@@ -735,7 +736,7 @@ async function resolveMicrosoftAccessToken(
       try {
         const kvValue = { ...account };
         delete kvValue.kvKey;
-        await supabase.from('kv_store_8405be07').upsert({
+        await getPrivilegedDb().from('kv_store_8405be07').upsert({
           key: account.kvKey,
           value: {
             ...kvValue,
@@ -2571,7 +2572,8 @@ async function runSchedulerTick() {
 
   // 2. Process Supabase cloud tasks to support "unattended running when computer is off"
   try {
-    const { data: dbData, error: dbErr } = await supabase
+    const adminDb = getPrivilegedDb();
+    const { data: dbData, error: dbErr } = await adminDb
       .from('kv_store_8405be07')
       .select('value')
       .eq('key', 'import_export_tasks')
@@ -2593,7 +2595,7 @@ async function runSchedulerTick() {
           task.runImmediately = false; // Reset the immediate trigger flag
           
           // Save immediately to avoid dual triggers
-          await supabase.from('kv_store_8405be07').upsert({
+          await adminDb.from('kv_store_8405be07').upsert({
             key: 'import_export_tasks',
             value: supabaseTasks
           });
@@ -2615,14 +2617,14 @@ async function runSchedulerTick() {
 
             // Log result into Supabase execution history
             try {
-              const { data: histData } = await supabase
+              const { data: histData } = await adminDb
                 .from('kv_store_8405be07')
                 .select('value')
                 .eq('key', 'import_export_history')
                 .maybeSingle();
               const historyList = histData?.value || [];
               historyList.unshift(result);
-              await supabase.from('kv_store_8405be07').upsert({
+              await adminDb.from('kv_store_8405be07').upsert({
                 key: 'import_export_history',
                 value: historyList.slice(0, 500)
               });
@@ -2633,7 +2635,7 @@ async function runSchedulerTick() {
         }
 
         if (supabaseUpdated) {
-          await supabase.from('kv_store_8405be07').upsert({
+          await adminDb.from('kv_store_8405be07').upsert({
             key: 'import_export_tasks',
             value: supabaseTasks
           });
@@ -3497,7 +3499,7 @@ Return structured results in required JSON format.`;
           .upsert(upsertRow, { onConflict: 'organization_id,key' });
 
         if (error && isMissingTableError(error)) {
-          const provisioned = await tryAutoProvisionTables(supabase);
+          const provisioned = await tryAutoProvisionTables(auth.dbClient!);
           if (provisioned) {
             ({ error } = await auth.dbClient!.from('tenant_env_vars').upsert(upsertRow, { onConflict: 'organization_id,key' }));
           }
@@ -3528,7 +3530,7 @@ Return structured results in required JSON format.`;
           .upsert(upsertRow, { onConflict: 'key' });
 
         if (error && isMissingTableError(error)) {
-          const provisioned = await tryAutoProvisionTables(supabase);
+          const provisioned = await tryAutoProvisionTables(auth.dbClient!);
           if (provisioned) {
             ({ error } = await auth.dbClient!.from('app_env_vars').upsert(upsertRow, { onConflict: 'key' }));
           }
@@ -3556,7 +3558,6 @@ Return structured results in required JSON format.`;
 
   app.get('/api/secure-env/list', async (req, res) => {
     try {
-      console.log('[DEBUG_LIST_HEADERS]', req.headers);
       const rawScope = req.query?.scope;
       const scope = String(rawScope || 'system').trim().toLowerCase() === 'tenant' ? 'tenant' : 'system';
       const requestedOrgId = req.query?.organizationId ? String(req.query.organizationId) : undefined;
@@ -3610,6 +3611,26 @@ Return structured results in required JSON format.`;
           return res.status(500).json({ success: false, error: error.message, vars: [] });
         }
         const visibleVars = (data || []).filter((r: any) => !String(r?.key || '').startsWith('__'));
+
+        // Merge kv_store system_env_var items if missing
+        try {
+          const { data: kvData } = await auth.dbClient!
+            .from('kv_store_8405be07')
+            .select('key, value')
+            .like('key', 'system_env_var:%');
+          if (Array.isArray(kvData) && kvData.length > 0) {
+            const existingKeys = new Set(visibleVars.map((v: any) => v.key));
+            for (const row of kvData) {
+              const v = row?.value;
+              if (v && typeof v === 'object' && v.key && !existingKeys.has(v.key) && !String(v.key).startsWith('__')) {
+                visibleVars.push(v);
+                existingKeys.add(v.key);
+              }
+            }
+            visibleVars.sort((a: any, b: any) => String(a.key).localeCompare(String(b.key)));
+          }
+        } catch {}
+
         return res.json({ success: true, vars: visibleVars });
       }
     } catch (err: any) {
@@ -3686,7 +3707,7 @@ Return structured results in required JSON format.`;
 
       // 2. Fetch from Supabase kv_store_8405be07 table
       try {
-        const { data, error } = await supabase
+        const { data, error } = await getPrivilegedDb(req)
           .from('kv_store_8405be07')
           .select('key, value')
           .in('key', ['prospaces_ocr_coordinate_templates', 'prospaces_ocr_mapped_fields', 'prospaces_ocr_strict_coordinates']);
@@ -3776,7 +3797,7 @@ Return structured results in required JSON format.`;
           ...(strictCoordinates !== undefined ? [{ key: 'prospaces_ocr_strict_coordinates', value: strictCoordinates }] : [])
         ];
 
-        const { error: upsertErr } = await supabase
+        const { error: upsertErr } = await getPrivilegedDb(req)
           .from('kv_store_8405be07')
           .upsert(records);
 
@@ -3923,20 +3944,21 @@ Return structured results in required JSON format.`;
 
       // Also clean up virtual KV store entry if present
       try {
+        const adminDb = getPrivilegedDb(req);
         const catKey = target === 'onedrive' ? 'import_export_onedrive_files' : 'import_export_local_files';
-        const { data: contentRow } = await supabase
+        const { data: contentRow } = await adminDb
           .from('kv_store_8405be07')
           .select('key')
           .eq('key', `import_export_file_content:${safeFileName}`)
           .maybeSingle();
         if (contentRow) {
-          await supabase.from('kv_store_8405be07').delete().eq('key', `import_export_file_content:${safeFileName}`);
+          await adminDb.from('kv_store_8405be07').delete().eq('key', `import_export_file_content:${safeFileName}`);
           deletedAny = true;
         }
-        const { data: catData } = await supabase.from('kv_store_8405be07').select('value').eq('key', catKey).maybeSingle();
+        const { data: catData } = await adminDb.from('kv_store_8405be07').select('value').eq('key', catKey).maybeSingle();
         if (Array.isArray(catData?.value) && catData.value.some((f: any) => f.name === safeFileName)) {
           const updated = catData.value.filter((f: any) => f.name !== safeFileName);
-          await supabase.from('kv_store_8405be07').upsert({ key: catKey, value: updated });
+          await adminDb.from('kv_store_8405be07').upsert({ key: catKey, value: updated });
           deletedAny = true;
         }
       } catch (kvErr) {
@@ -4040,8 +4062,9 @@ Return structured results in required JSON format.`;
 
     if (!task) {
       // Find in Supabase database
+      const adminDb = getPrivilegedDb(req);
       try {
-        const { data: dbData } = await supabase
+        const { data: dbData } = await adminDb
           .from('kv_store_8405be07')
           .select('value')
           .eq('key', 'import_export_tasks')
@@ -4056,17 +4079,16 @@ Return structured results in required JSON format.`;
 
         const supabaseTask = supabaseTasks[tIdx];
         supabaseTask.status = 'running';
-        await supabase.from('kv_store_8405be07').upsert({
+        await adminDb.from('kv_store_8405be07').upsert({
           key: 'import_export_tasks',
           value: supabaseTasks
         });
 
-        // Use the global supabase client (which has service role key privileges if configured)
-        // to bypass strict RLS policies on inventory/contacts tables during background imports
+        // Use privileged service-role client to bypass strict RLS policies on inventory/contacts tables during background imports
         const logResult = await executeSupabaseScheduledTask(supabaseTask);
 
         // Reload fresh tasks list to preserve any concurrent modifications
-        const { data: reloadData } = await supabase
+        const { data: reloadData } = await adminDb
           .from('kv_store_8405be07')
           .select('value')
           .eq('key', 'import_export_tasks')
@@ -4082,7 +4104,7 @@ Return structured results in required JSON format.`;
           tRef.nextRunTime = nextTime ? nextTime.toISOString() : null;
         }
 
-        await supabase.from('kv_store_8405be07').upsert({
+        await adminDb.from('kv_store_8405be07').upsert({
           key: 'import_export_tasks',
           value: currentTasks
         });
@@ -4090,7 +4112,7 @@ Return structured results in required JSON format.`;
         res.json({ success: logResult.status === 'success', logResult });
       } catch (err: any) {
         try {
-          const { data: reloadData } = await supabase
+          const { data: reloadData } = await adminDb
             .from('kv_store_8405be07')
             .select('value')
             .eq('key', 'import_export_tasks')
@@ -4102,7 +4124,7 @@ Return structured results in required JSON format.`;
             tRef.status = 'active';
             tRef.lastRunResult = 'failed';
           }
-          await supabase.from('kv_store_8405be07').upsert({
+          await adminDb.from('kv_store_8405be07').upsert({
             key: 'import_export_tasks',
             value: currentTasks
           });
@@ -4601,11 +4623,14 @@ Return JSON matching this schema:
     }
   });
 
-  // POST /api/inventory/init-table - Automatically create inventory table
+  // POST /api/inventory/init-table - Automatically create inventory table (admin/super_admin only)
   app.post('/api/inventory/init-table', async (req, res) => {
     try {
-      const { sql } = req.body;
-      const createSql = sql || `
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ success: false, error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ success: false, error: 'Admin privileges required' });
+
+      const createSql = `
         CREATE TABLE IF NOT EXISTS public.inventory (
             id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
             organization_id TEXT NOT NULL,
@@ -4631,7 +4656,7 @@ Return JSON matching this schema:
         GRANT ALL ON public.inventory TO anon;
         GRANT ALL ON public.inventory TO authenticated;
       `;
-      const { error } = await supabase.rpc('exec_sql', { sql: createSql });
+      const { error } = await caller.dbClient.rpc('exec_sql', { sql: createSql });
       if (error) {
         console.warn('exec_sql RPC warning during inventory table init:', error.message);
       }
@@ -4641,10 +4666,14 @@ Return JSON matching this schema:
     }
   });
 
-  // POST /api/security/harden-rls - Enable RLS on all public schema tables
+  // POST /api/security/harden-rls - Enable RLS on all public schema tables (admin/super_admin only)
   app.post('/api/security/harden-rls', async (req, res) => {
     try {
-      const { error } = await supabase.rpc('exec_sql', {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ success: false, error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ success: false, error: 'Admin privileges required' });
+
+      const { error } = await caller.dbClient.rpc('exec_sql', {
         sql: `
           DO $$
           DECLARE
@@ -4696,8 +4725,9 @@ Return JSON matching this schema:
   app.post('/api/inventory/ai-enrich', async (req, res) => {
     try {
       const { itemId, organizationId, limit = 25 } = req.body;
+      const adminDb = getPrivilegedDb(req);
 
-      let query = supabase.from('inventory').select('*');
+      let query = adminDb.from('inventory').select('*');
       if (itemId) {
         query = query.eq('id', itemId);
       } else if (organizationId) {
@@ -4944,9 +4974,10 @@ Return JSON matching this schema:
       fs.writeSync(outFd, `\n\n--- CATALOG AGENT STARTED AT ${new Date().toISOString()} ---\n`);
 
       // Query total inventory count across entire catalog
+      const adminDb = getPrivilegedDb(req);
       let totalItemsCount = 20543;
       try {
-        const { count } = await supabase.from('inventory').select('*', { count: 'exact', head: true });
+        const { count } = await adminDb.from('inventory').select('*', { count: 'exact', head: true });
         if (count && count > 0) totalItemsCount = count;
       } catch (cntErr) {}
 
@@ -4984,11 +5015,11 @@ Return JSON matching this schema:
       fs.writeFileSync(statusPath, JSON.stringify(initialStatus, null, 2));
 
       try {
-        await supabase.from('kv_store_8405be07').upsert({
+        await adminDb.from('kv_store_8405be07').upsert({
           key: 'catalog_agent:status',
           value: initialStatus
         });
-        await supabase.from('kv_store_8405be07').upsert({
+        await adminDb.from('kv_store_8405be07').upsert({
           key: 'catalog_agent:control',
           value: { action: 'start', timestamp: new Date().toISOString() }
         });
@@ -5060,7 +5091,7 @@ Return JSON matching this schema:
                 cur.progress.currentSku = code === 0 ? 'Completed' : 'Paused';
                 cur.progress.lastUpdated = new Date().toISOString();
                 fs.writeFileSync(statusPath, JSON.stringify(cur, null, 2));
-                supabase.from('kv_store_8405be07').upsert({ key: 'catalog_agent:status', value: cur });
+                getPrivilegedDb().from('kv_store_8405be07').upsert({ key: 'catalog_agent:status', value: cur });
               }
             }
           } catch (e) {}
@@ -5082,6 +5113,7 @@ Return JSON matching this schema:
       const fs = await import('fs');
       const path = await import('path');
       const statusPath = path.join(process.cwd(), 'catalog-agent-status.json');
+      const adminDb = getPrivilegedDb(req);
 
       let fileData: any = null;
       if (fs.existsSync(statusPath)) {
@@ -5109,7 +5141,7 @@ Return JSON matching this schema:
           fileData.isRunning = false;
           try {
             fs.writeFileSync(statusPath, JSON.stringify(fileData, null, 2));
-            supabase.from('kv_store_8405be07').upsert({ key: 'catalog_agent:status', value: fileData });
+            adminDb.from('kv_store_8405be07').upsert({ key: 'catalog_agent:status', value: fileData });
           } catch (e) {}
         }
       }
@@ -5119,7 +5151,7 @@ Return JSON matching this schema:
       }
 
       // Fall back to shared Supabase kv_store
-      const { data, error } = await supabase
+      const { data, error } = await adminDb
         .from('kv_store_8405be07')
         .select('value')
         .eq('key', 'catalog_agent:status')
@@ -5193,11 +5225,12 @@ Return JSON matching this schema:
       }
 
       try {
-        await supabase.from('kv_store_8405be07').upsert({
+        const adminDb = getPrivilegedDb(req);
+        await adminDb.from('kv_store_8405be07').upsert({
           key: 'catalog_agent:status',
           value: stoppedData
         });
-        await supabase.from('kv_store_8405be07').upsert({
+        await adminDb.from('kv_store_8405be07').upsert({
           key: 'catalog_agent:control',
           value: { action: 'stop', timestamp: new Date().toISOString() }
         });
@@ -5216,6 +5249,7 @@ Return JSON matching this schema:
       const path = await import('path');
       const statusPath = path.join(process.cwd(), 'catalog-agent-status.json');
       const stopSignalPath = path.join(process.cwd(), 'catalog-agent-stop.signal');
+      const adminDb = getPrivilegedDb(req);
 
       try { fs.writeFileSync(stopSignalPath, 'stop'); } catch (e) {}
       if (activeCatalogAgentChild) {
@@ -5245,11 +5279,11 @@ Return JSON matching this schema:
         fs.writeFileSync(statusPath, JSON.stringify(resetStatus, null, 2));
       } catch (e) {}
 
-      await supabase.from('kv_store_8405be07').upsert({
+      await adminDb.from('kv_store_8405be07').upsert({
         key: 'catalog_agent:status',
         value: resetStatus
       });
-      await supabase.from('kv_store_8405be07').upsert({
+      await adminDb.from('kv_store_8405be07').upsert({
         key: 'catalog_agent:control',
         value: { action: 'stop', timestamp: new Date().toISOString() }
       });
@@ -5287,7 +5321,7 @@ Return JSON matching this schema:
       }
 
       // Check Supabase kv_store
-      const { data: kvData } = await supabase
+      const { data: kvData } = await getPrivilegedDb(req)
         .from('kv_store_8405be07')
         .select('value')
         .eq('key', 'catalog_agent:logs')
@@ -5343,6 +5377,7 @@ Return JSON matching this schema:
       const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
       const googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || 'https://www.prospacescrm.com/oauth-callback';
 
+      const adminDb = getPrivilegedDb();
       if (azureClientId && azureClientSecret) {
         let attempt = 0;
         const maxAttempts = 3;
@@ -5351,7 +5386,7 @@ Return JSON matching this schema:
           attempt++;
           try {
             // Check if there are already existing Microsoft credentials stored
-            const { data: existingMicrosoft, error: fetchError } = await supabase.from('kv_store_8405be07').select('value').eq('key', 'secrets:microsoft').maybeSingle() as any;
+            const { data: existingMicrosoft, error: fetchError } = await adminDb.from('kv_store_8405be07').select('value').eq('key', 'secrets:microsoft').maybeSingle() as any;
             if (fetchError) throw fetchError;
             
             const isCustom = existingMicrosoft?.value?.isCustom === true;
@@ -5368,7 +5403,7 @@ Return JSON matching this schema:
                 redirectUri: azureRedirectUri,
                 reason: isStale ? 'credentials updated in environment' : 'first-time setup'
               });
-              const { error } = await supabase.from('kv_store_8405be07').upsert({
+              const { error } = await adminDb.from('kv_store_8405be07').upsert({
                 key: 'secrets:microsoft',
                 value: {
                   clientId: azureClientId,
@@ -5405,7 +5440,7 @@ Return JSON matching this schema:
           attempt++;
           try {
             // Check if there are already existing Google credentials stored
-            const { data: existingGoogle, error: fetchError } = await supabase.from('kv_store_8405be07').select('value').eq('key', 'secrets:google').maybeSingle() as any;
+            const { data: existingGoogle, error: fetchError } = await adminDb.from('kv_store_8405be07').select('value').eq('key', 'secrets:google').maybeSingle() as any;
             if (fetchError) throw fetchError;
 
             const isStale = existingGoogle?.value && (existingGoogle.value.clientId !== googleClientId || existingGoogle.value.clientSecret !== googleClientSecret);
@@ -5418,7 +5453,7 @@ Return JSON matching this schema:
                 redirectUri: googleRedirectUri,
                 reason: isStale ? 'credentials updated in environment' : 'first-time setup'
               });
-              const { error } = await supabase.from('kv_store_8405be07').upsert({
+              const { error } = await adminDb.from('kv_store_8405be07').upsert({
                 key: 'secrets:google',
                 value: {
                   clientId: googleClientId,
@@ -5530,9 +5565,9 @@ self.addEventListener('activate', (event) => {
     const rawHeader = req.headers['x-user-token'];
     const token = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     const isJwtShape = Boolean(token && typeof token === 'string' && !token.startsWith('admin-fallback-token-') && token.split('.').length === 3);
-    const hasServiceRole = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY);
+    const hasServiceRole = Boolean(getSupabase(req));
 
-    let clientSb = supabase;
+    let clientSb = getPrivilegedDb(req);
     let userId = '';
     let userEmail = String(bodyData.email || '').trim();
     let userRole = '';
@@ -5542,13 +5577,8 @@ self.addEventListener('activate', (event) => {
 
     if (isJwtShape && typeof token === 'string') {
       try {
-        const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+        const { data: authData, error: authErr } = await clientSb.auth.getUser(token);
         if (authData?.user && !authErr) {
-          if (!hasServiceRole) {
-            clientSb = createClient(supabaseUrl, publicAnonKey, {
-              global: { headers: { Authorization: `Bearer ${token}` } }
-            });
-          }
           userId = authData.user.id;
           userEmail = authData.user.email || userEmail;
           const { data: profile, error: profileErr } = await clientSb
@@ -6419,7 +6449,7 @@ self.addEventListener('activate', (event) => {
     }
   });
 
-  registerAIRoutes(app, { supabase, supabaseUrl, publicAnonKey });
+  registerAIRoutes(app, { supabase: getPrivilegedDb(), supabaseUrl, publicAnonKey });
 
   // --- Express Settings API Endpoints (Authenticated & RLS-compliant) ---
   const OPTIONAL_NON_DB_ORG_FIELDS = ['price_tier_labels', 'audience_segments', 'user_invite_method'];
@@ -6803,6 +6833,1200 @@ self.addEventListener('activate', (event) => {
     }
   });
 
+  // --- Express Settings Maintenance & Sample Inventory Routes ---
+  app.post('/api/settings/maintenance', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ success: false, error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: 'Only admin or super_admin can run maintenance actions' });
+      }
+      const action = String(req.body?.action || '').trim();
+      const orgId = normalizeExpressOrgId(req.body?.organization_id || req.body?.organizationId || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ success: false, error: 'Forbidden: cannot maintain another organization' });
+      }
+
+      if (action === 'reindex') {
+        await caller.dbClient.rpc('exec_sql', { sql: 'REINDEX TABLE contacts; REINDEX TABLE inventory;' });
+        return res.json({ success: true, message: 'Database index refresh completed cleanly.' });
+      }
+      if (action === 'remove-duplicates') {
+        const { error: sqlErr } = await caller.dbClient.rpc('exec_sql', {
+          sql: `DELETE FROM contacts a USING contacts b WHERE a.id > b.id AND a.email IS NOT NULL AND a.email = b.email AND a.organization_id = b.organization_id;`
+        });
+        if (!sqlErr) {
+          return res.json({ success: true, message: 'Duplicate contacts removed cleanly.' });
+        }
+        return res.status(500).json({ success: false, error: sqlErr.message || 'Failed to remove duplicate contacts' });
+      }
+      if (action === 'remove-undefined') {
+        const { error: delErr } = await caller.dbClient
+          .from('inventory')
+          .delete()
+          .eq('organization_id', orgId)
+          .or('name.ilike.%undefined%,sku.ilike.%undefined%');
+        if (delErr) return res.status(500).json({ success: false, error: delErr.message });
+        return res.json({ success: true, message: 'Undefined inventory records removed cleanly.' });
+      }
+      return res.status(400).json({ success: false, error: 'Invalid maintenance action' });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message || 'Maintenance operation failed' });
+    }
+  });
+
+  app.get('/api/settings/sample-inventory', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ success: false, error: caller.error });
+      const orgId = normalizeExpressOrgId(req.query.organization_id || req.query.organizationId || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ success: false, error: 'Forbidden' });
+      }
+      const { data, error } = await caller.dbClient
+        .from('inventory')
+        .select('*')
+        .eq('organization_id', orgId)
+        .limit(10);
+      if (error) return res.status(500).json({ success: false, error: error.message });
+      return res.json({ success: true, items: data || [] });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message || 'Failed to fetch sample inventory' });
+    }
+  });
+
+  // --- Express Project Wizards & Planner Defaults Routes (RLS-compliant) ---
+  const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  app.get('/api/project-wizard-defaults', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const orgId = normalizeExpressOrgId(req.query.organization_id || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const { data, error } = await caller.dbClient
+        .from('project_wizard_defaults')
+        .select('*')
+        .eq('organization_id', orgId)
+        .order('updated_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false, nullsFirst: false });
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ defaults: data || [] });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/project-wizard-defaults', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ error: 'Only admin or super_admin can save project wizard defaults' });
+      }
+      const config = { ...(req.body || {}) };
+      const orgId = normalizeExpressOrgId(config.organization_id || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      config.organization_id = orgId;
+      config.updated_at = new Date().toISOString();
+      const { data, error } = await caller.dbClient
+        .from('project_wizard_defaults')
+        .upsert(config, { onConflict: 'organization_id,planner_type,material_type,material_category' })
+        .select()
+        .maybeSingle();
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ success: true, default: data || config });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.delete('/api/project-wizard-defaults/:id', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ error: 'Only admin or super_admin can delete project wizard defaults' });
+      }
+      const { id } = req.params;
+      if (!UUID_PATTERN.test(String(id || ''))) {
+        return res.status(400).json({ error: 'Invalid default id' });
+      }
+      let delQuery = caller.dbClient.from('project_wizard_defaults').delete().eq('id', id);
+      if (!caller.isSuperAdmin && caller.organizationId) {
+        delQuery = delQuery.eq('organization_id', caller.organizationId);
+      }
+      const { error } = await delQuery;
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.get('/api/project-wizard-inventory/:organizationId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const rawIds = String(req.query.ids || '').trim();
+      if (rawIds) {
+        const validUuids = Array.from(
+          new Set(rawIds.split(',').map((s) => s.trim()).filter((s) => UUID_PATTERN.test(s)))
+        );
+        if (validUuids.length === 0) {
+          return res.json({ items: [] });
+        }
+        const { data, error } = await caller.dbClient
+          .from('inventory')
+          .select('id, name, sku, category, description')
+          .in('id', validUuids.slice(0, 200));
+        if (error) return res.status(500).json({ error: error.message });
+        return res.json({ items: data || [] });
+      }
+
+      const collected: any[] = [];
+      const pageSize = 1000;
+      for (let page = 0; page < 5; page++) {
+        const from = page * pageSize;
+        const to = from + pageSize - 1;
+        const { data, error } = await caller.dbClient
+          .from('inventory')
+          .select('id, name, sku, category, description')
+          .eq('organization_id', orgId)
+          .order('name', { ascending: true })
+          .range(from, to);
+        if (error) {
+          return res.status(500).json({ error: error.message });
+        }
+        if (!Array.isArray(data) || data.length === 0) break;
+        collected.push(...data);
+        if (data.length < pageSize) break;
+      }
+      return res.json({ items: collected });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.get('/api/org-conversion-factors/:organizationId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const { data, error } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `org_cf:${orgId}`)
+        .maybeSingle();
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ conversionFactors: data?.value || {} });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/org-conversion-factors/:organizationId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ error: 'Only admin or super_admin can set org conversion factors' });
+      }
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const cf = req.body?.conversionFactors;
+      if (!cf || typeof cf !== 'object') {
+        return res.status(400).json({ error: 'conversionFactors must be an object' });
+      }
+      const { error } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .upsert({ key: `org_cf:${orgId}`, value: cf });
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ success: true, count: Object.keys(cf).length });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.get('/api/user-planner-defaults/:organizationId/:userId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      const userId = String(req.params.userId || caller.userId).trim();
+      if (!caller.isSuperAdmin && caller.userId !== userId && (!caller.isAdmin || caller.organizationId !== orgId)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const { data, error } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `user_planner_defaults:${orgId}:${userId}`)
+        .maybeSingle();
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ defaults: data?.value || {} });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/user-planner-defaults/:organizationId/:userId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      const userId = String(req.params.userId || caller.userId).trim();
+      if (!caller.isSuperAdmin && caller.userId !== userId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const defaults = req.body?.defaults || {};
+      const { error } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .upsert({ key: `user_planner_defaults:${orgId}:${userId}`, value: defaults });
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.delete('/api/user-planner-defaults/:organizationId/:userId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      const userId = String(req.params.userId || caller.userId).trim();
+      if (!caller.isSuperAdmin && caller.userId !== userId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const { error } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .delete()
+        .eq('key', `user_planner_defaults:${orgId}:${userId}`);
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.delete('/api/planner-defaults-purge/:organizationId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ error: 'Only admin or super_admin can purge planner defaults data' });
+      }
+      const orgId = normalizeExpressOrgId(req.params.organizationId || caller.organizationId);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== orgId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      await Promise.all([
+        caller.dbClient.from('project_wizard_defaults').delete().eq('organization_id', orgId),
+        caller.dbClient.from('kv_store_8405be07').delete().eq('key', `org_cf:${orgId}`),
+        caller.dbClient.from('kv_store_8405be07').delete().like('key', `user_planner_defaults:${orgId}:%`),
+      ]);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  // --- Express Subscriptions, Billing & API Keys Routes (mirrors Edge Function KV schemas) ---
+  const EXPRESS_PLANS: Record<string, {
+    id: 'starter' | 'professional' | 'enterprise';
+    name: string;
+    price: number;
+    priceAnnual: number;
+    currency: string;
+    interval: string;
+    features: string[];
+  }> = {
+    starter: {
+      id: 'starter',
+      name: 'Standard User',
+      price: 29,
+      priceAnnual: 290,
+      currency: 'USD',
+      interval: 'month',
+      features: [
+        'Core CRM (Contacts, Deals, Tasks)',
+        'Email integration',
+        'Basic reports',
+        'Community support',
+      ],
+    },
+    professional: {
+      id: 'professional',
+      name: 'Professional',
+      price: 79,
+      priceAnnual: 790,
+      currency: 'USD',
+      interval: 'month',
+      features: [
+        'Everything in Standard User',
+        'Marketing automation',
+        'Inventory management',
+        'Document management',
+        'Project Wizards (3D planners)',
+        'Advanced reports & analytics',
+        'Customer portal',
+        'Email support',
+      ],
+    },
+    enterprise: {
+      id: 'enterprise',
+      name: 'Enterprise',
+      price: 199,
+      priceAnnual: 1990,
+      currency: 'USD',
+      interval: 'month',
+      features: [
+        'Everything in Professional',
+        'Dedicated account manager',
+        'Custom integrations',
+        'SSO / SAML support',
+        'Audit log',
+        'Priority support (24/7)',
+        'API access',
+        'Custom onboarding',
+      ],
+    },
+  };
+
+  const getExpressScopedEmailConfig = () => {
+    const supportEmail = (process.env.SUPPORT_EMAIL_ADDRESS || 'support@prospacescrm.ca').trim();
+    const smtpHost = (process.env.SYSTEM_SMTP_HOST || 'smtp.ionos.com').trim();
+    const smtpPort = Number(process.env.SYSTEM_SMTP_PORT || '587');
+    const smtpSecurity = (process.env.SYSTEM_SMTP_SECURITY || 'tls').trim().toLowerCase();
+    return {
+      supportEmail,
+      smtp: {
+        host: smtpHost,
+        port: Number.isFinite(smtpPort) ? smtpPort : 587,
+        security: smtpSecurity,
+        authRequired: true,
+      },
+    };
+  };
+
+  const generateExpressInvoiceNumber = () => {
+    const date = new Date();
+    const y = date.getFullYear().toString().slice(-2);
+    const m = (date.getMonth() + 1).toString().padStart(2, '0');
+    const seq = Math.floor(Math.random() * 9000) + 1000;
+    return `PS-${y}${m}-${seq}`;
+  };
+
+  const resolveExpressPlanPrice = async (dbClient: any, planId: 'starter' | 'professional' | 'enterprise', interval: 'month' | 'year') => {
+    const defaultPlan = EXPRESS_PLANS[planId];
+    try {
+      const { data } = await dbClient.from('kv_store_8405be07').select('value').eq('key', 'billing_plan_config:global').maybeSingle();
+      const customConfig = data?.value;
+      if (customConfig?.plans?.[planId]) {
+        const custom = customConfig.plans[planId];
+        return interval === 'year'
+          ? (custom.priceAnnual ?? defaultPlan.priceAnnual)
+          : (custom.price ?? defaultPlan.price);
+      }
+    } catch {}
+    return interval === 'year' ? defaultPlan.priceAnnual : defaultPlan.price;
+  };
+
+  app.get('/api/subscriptions/plans', async (req, res) => {
+    try {
+      const db = getPrivilegedDb(req);
+      const { data } = await db.from('kv_store_8405be07').select('value').eq('key', 'billing_plan_config:global').maybeSingle();
+      const customConfig = data?.value;
+      if (customConfig?.plans) {
+        const mergedPlans: Record<string, any> = {};
+        for (const [key, defaultPlan] of Object.entries(EXPRESS_PLANS)) {
+          const custom = customConfig.plans[key];
+          mergedPlans[key] = custom ? { ...defaultPlan, ...custom, id: key } : { ...defaultPlan };
+        }
+        return res.json({ plans: mergedPlans });
+      }
+      return res.json({ plans: EXPRESS_PLANS });
+    } catch {
+      return res.json({ plans: EXPRESS_PLANS });
+    }
+  });
+
+  app.get('/api/subscriptions/plan-config', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isSuperAdmin) return res.status(403).json({ error: 'Only super admins can manage plan configuration' });
+
+      const { data } = await caller.dbClient.from('kv_store_8405be07').select('value').eq('key', 'billing_plan_config:global').maybeSingle();
+      if (data?.value) {
+        return res.json({ config: data.value });
+      }
+      const defaultConfig = {
+        plans: Object.fromEntries(
+          Object.entries(EXPRESS_PLANS).map(([key, plan]) => [
+            key,
+            {
+              name: plan.name,
+              description: '',
+              price: plan.price,
+              priceAnnual: plan.priceAnnual,
+              currency: plan.currency,
+              features: [...plan.features],
+              popular: key === 'professional',
+              trialEnabled: true,
+              visible: true,
+            },
+          ])
+        ),
+        trialDays: 14,
+        currency: 'USD',
+        billingTerms: 'Payment due upon subscription activation. All prices in USD.',
+        annualDiscountPercent: 17,
+        updated_at: null,
+      };
+      return res.json({ config: defaultConfig });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.put('/api/subscriptions/plan-config', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isSuperAdmin) return res.status(403).json({ error: 'Only super admins can manage plan configuration' });
+
+      const config = {
+        ...(req.body || {}),
+        updated_at: new Date().toISOString(),
+        updated_by: caller.userId,
+      };
+      const { error } = await caller.dbClient.from('kv_store_8405be07').upsert({ key: 'billing_plan_config:global', value: config });
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ config, success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.get('/api/subscriptions/current', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+
+      let targetOrgId = caller.organizationId;
+      let targetUserId = caller.userId;
+      if (req.query.org_override && caller.isSuperAdmin) {
+        targetOrgId = normalizeExpressOrgId(req.query.org_override);
+      }
+      if (req.query.user_override && caller.isAdmin) {
+        targetUserId = String(req.query.user_override);
+      }
+
+      const { data } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${targetOrgId}:${targetUserId}`)
+        .maybeSingle();
+      let sub = data?.value || null;
+      if (sub && sub.status === 'active' && new Date(sub.current_period_end) < new Date()) {
+        sub.status = 'expired';
+        await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${targetOrgId}:${targetUserId}`, value: sub });
+      }
+      return res.json({ subscription: sub });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/subscriptions/create', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can manage subscriptions' });
+
+      const body = req.body || {};
+      const { plan_id, billing_interval = 'month', payment_method, trial } = body;
+      const targetUserId = (body.target_user_id && caller.isAdmin) ? String(body.target_user_id) : caller.userId;
+      const targetOrgId = (body.target_org_id && caller.isSuperAdmin) ? normalizeExpressOrgId(body.target_org_id) : caller.organizationId;
+
+      if (!plan_id || !EXPRESS_PLANS[plan_id]) {
+        return res.status(400).json({ error: 'Invalid plan_id' });
+      }
+
+      const plan = EXPRESS_PLANS[plan_id as 'starter' | 'professional' | 'enterprise'];
+      const now = new Date();
+      const periodStart = now.toISOString();
+      let periodEnd: string;
+      let status: string = 'active';
+      let trialEnd: string | undefined;
+
+      if (trial) {
+        const trialEndDate = new Date(now);
+        trialEndDate.setDate(trialEndDate.getDate() + 14);
+        trialEnd = trialEndDate.toISOString();
+        periodEnd = trialEnd;
+        status = 'trialing';
+      } else if (billing_interval === 'year') {
+        const end = new Date(now);
+        end.setFullYear(end.getFullYear() + 1);
+        periodEnd = end.toISOString();
+      } else {
+        const end = new Date(now);
+        end.setMonth(end.getMonth() + 1);
+        periodEnd = end.toISOString();
+      }
+
+      const amount = await resolveExpressPlanPrice(caller.dbClient, plan.id, billing_interval);
+      const { supportEmail } = getExpressScopedEmailConfig();
+      const subId = crypto.randomUUID();
+      const subscription: any = {
+        id: subId,
+        organization_id: targetOrgId,
+        user_id: targetUserId,
+        plan_id: plan.id,
+        status,
+        billing_interval,
+        current_period_start: periodStart,
+        current_period_end: periodEnd,
+        trial_end: trialEnd,
+        cancel_at_period_end: false,
+        amount,
+        currency: plan.currency,
+        created_at: periodStart,
+        updated_at: periodStart,
+      };
+
+      if (payment_method) {
+        const pmId = crypto.randomUUID();
+        const pm = {
+          id: pmId,
+          organization_id: targetOrgId,
+          type: 'card',
+          brand: payment_method.brand || 'Visa',
+          last4: payment_method.last4 || '4242',
+          exp_month: payment_method.exp_month || 12,
+          exp_year: payment_method.exp_year || 2028,
+          is_default: true,
+          created_at: periodStart,
+        };
+        await caller.dbClient.from('kv_store_8405be07').upsert({ key: `payment_method:${targetOrgId}`, value: pm });
+        subscription.payment_method_id = pmId;
+      }
+
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${targetOrgId}:${targetUserId}`, value: subscription });
+
+      const eventId = crypto.randomUUID();
+      await caller.dbClient.from('kv_store_8405be07').upsert({
+        key: `billing_event:${targetOrgId}:${eventId}`,
+        value: {
+          id: eventId,
+          organization_id: targetOrgId,
+          type: trial ? 'trial_started' : 'subscription_created',
+          amount: trial ? 0 : amount,
+          currency: plan.currency,
+          status: 'succeeded',
+          description: trial
+            ? `Started 14-day free trial of ${plan.name} plan for user ${targetUserId}`
+            : `Subscribed user ${targetUserId} to ${plan.name} plan (${billing_interval}ly)`,
+          plan_id: plan.id,
+          invoice_number: trial ? undefined : generateExpressInvoiceNumber(),
+          support_email: supportEmail,
+          created_at: periodStart,
+        },
+      });
+
+      if (!trial) {
+        const paymentId = crypto.randomUUID();
+        await caller.dbClient.from('kv_store_8405be07').upsert({
+          key: `billing_event:${targetOrgId}:${paymentId}`,
+          value: {
+            id: paymentId,
+            organization_id: targetOrgId,
+            type: 'payment',
+            amount,
+            currency: plan.currency,
+            status: 'succeeded',
+            description: `Payment for ${plan.name} plan — ${billing_interval === 'year' ? 'annual' : 'monthly'} billing (user ${targetUserId})`,
+            plan_id: plan.id,
+            invoice_number: generateExpressInvoiceNumber(),
+            support_email: supportEmail,
+            created_at: periodStart,
+          },
+        });
+      }
+
+      return res.json({ subscription });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.put('/api/subscriptions/update', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can manage subscriptions' });
+
+      const body = req.body || {};
+      const { plan_id, billing_interval } = body;
+      const targetUserId = (body.target_user_id && caller.isAdmin) ? String(body.target_user_id) : caller.userId;
+      const targetOrgId = (body.target_org_id && caller.isSuperAdmin) ? normalizeExpressOrgId(body.target_org_id) : caller.organizationId;
+
+      const { data: existingRow } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${targetOrgId}:${targetUserId}`)
+        .maybeSingle();
+      const existing = existingRow?.value;
+      if (!existing) return res.status(404).json({ error: 'No active subscription found for this user' });
+      if (plan_id && !EXPRESS_PLANS[plan_id]) return res.status(400).json({ error: 'Invalid plan_id' });
+
+      const now = new Date().toISOString();
+      const newPlanId = (plan_id || existing.plan_id) as 'starter' | 'professional' | 'enterprise';
+      const newInterval = (billing_interval || existing.billing_interval) as 'month' | 'year';
+      const plan = EXPRESS_PLANS[newPlanId];
+      const oldPlan = EXPRESS_PLANS[existing.plan_id as 'starter' | 'professional' | 'enterprise'] || plan;
+
+      let periodEnd = existing.current_period_end;
+      if (billing_interval && billing_interval !== existing.billing_interval) {
+        const end = new Date();
+        if (billing_interval === 'year') end.setFullYear(end.getFullYear() + 1);
+        else end.setMonth(end.getMonth() + 1);
+        periodEnd = end.toISOString();
+      }
+
+      const amount = await resolveExpressPlanPrice(caller.dbClient, newPlanId, newInterval);
+      const { supportEmail } = getExpressScopedEmailConfig();
+      const updated = {
+        ...existing,
+        plan_id: newPlanId,
+        billing_interval: newInterval,
+        amount,
+        current_period_end: periodEnd,
+        status: 'active',
+        cancel_at_period_end: false,
+        canceled_at: undefined,
+        updated_at: now,
+      };
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${targetOrgId}:${targetUserId}`, value: updated });
+
+      const eventId = crypto.randomUUID();
+      const isUpgrade = plan.price > oldPlan.price;
+      await caller.dbClient.from('kv_store_8405be07').upsert({
+        key: `billing_event:${targetOrgId}:${eventId}`,
+        value: {
+          id: eventId,
+          organization_id: targetOrgId,
+          type: 'plan_change',
+          amount,
+          currency: plan.currency,
+          status: 'succeeded',
+          description: `${isUpgrade ? 'Upgraded' : 'Changed'} user ${targetUserId} from ${oldPlan.name} to ${plan.name} plan`,
+          plan_id: newPlanId,
+          invoice_number: generateExpressInvoiceNumber(),
+          support_email: supportEmail,
+          created_at: now,
+        },
+      });
+
+      return res.json({ subscription: updated });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/subscriptions/upgrade-from-trial', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can upgrade subscriptions' });
+
+      const body = req.body || {};
+      const planId = (body.planId || body.plan_id || 'professional') as 'starter' | 'professional' | 'enterprise';
+      if (!EXPRESS_PLANS[planId]) return res.status(400).json({ error: 'Invalid planId' });
+
+      const plan = EXPRESS_PLANS[planId];
+      const now = new Date();
+      const end = new Date(now);
+      end.setMonth(end.getMonth() + 1);
+      const amount = await resolveExpressPlanPrice(caller.dbClient, planId, 'month');
+
+      const { data: existingRow } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${caller.organizationId}:${caller.userId}`)
+        .maybeSingle();
+      const existing = existingRow?.value || {};
+      const subscription = {
+        ...existing,
+        id: existing.id || crypto.randomUUID(),
+        organization_id: caller.organizationId,
+        user_id: caller.userId,
+        plan_id: planId,
+        status: 'active',
+        billing_interval: 'month',
+        current_period_start: now.toISOString(),
+        current_period_end: end.toISOString(),
+        cancel_at_period_end: false,
+        amount,
+        currency: plan.currency,
+        payment_method_id: body.paymentMethodId || existing.payment_method_id,
+        created_at: existing.created_at || now.toISOString(),
+        updated_at: now.toISOString(),
+      };
+      await caller.dbClient.from('kv_store_8405be07').upsert({
+        key: `subscription:${caller.organizationId}:${caller.userId}`,
+        value: subscription,
+      });
+      return res.json({ success: true, subscription });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/subscriptions/cancel', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can manage subscriptions' });
+
+      const body = req.body || {};
+      const targetUserId = (body.target_user_id && caller.isAdmin) ? String(body.target_user_id) : caller.userId;
+      const { data: existingRow } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${caller.organizationId}:${targetUserId}`)
+        .maybeSingle();
+      const existing = existingRow?.value;
+      if (!existing) return res.status(404).json({ error: 'No active subscription found for this user' });
+
+      const immediate = body.immediate === true;
+      const now = new Date().toISOString();
+      const updated = {
+        ...existing,
+        status: immediate ? 'canceled' : existing.status,
+        cancel_at_period_end: !immediate,
+        canceled_at: now,
+        updated_at: now,
+      };
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${caller.organizationId}:${targetUserId}`, value: updated });
+
+      const plan = EXPRESS_PLANS[existing.plan_id as 'starter' | 'professional' | 'enterprise'] || EXPRESS_PLANS.starter;
+      const { supportEmail } = getExpressScopedEmailConfig();
+      const eventId = crypto.randomUUID();
+      await caller.dbClient.from('kv_store_8405be07').upsert({
+        key: `billing_event:${caller.organizationId}:${eventId}`,
+        value: {
+          id: eventId,
+          organization_id: caller.organizationId,
+          type: 'subscription_canceled',
+          amount: 0,
+          currency: plan.currency,
+          status: 'succeeded',
+          description: immediate
+            ? `${plan.name} plan canceled immediately`
+            : `${plan.name} plan set to cancel at end of billing period`,
+          plan_id: existing.plan_id,
+          support_email: supportEmail,
+          created_at: now,
+        },
+      });
+      return res.json({ subscription: updated });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/subscriptions/reactivate', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can manage subscriptions' });
+
+      const body = req.body || {};
+      const targetUserId = (body.target_user_id && caller.isAdmin) ? String(body.target_user_id) : caller.userId;
+      const { data: existingRow } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${caller.organizationId}:${targetUserId}`)
+        .maybeSingle();
+      const existing = existingRow?.value;
+      if (!existing) return res.status(404).json({ error: 'No subscription found for this user' });
+
+      const now = new Date().toISOString();
+      const updated: any = {
+        ...existing,
+        status: 'active',
+        cancel_at_period_end: false,
+        canceled_at: undefined,
+        updated_at: now,
+      };
+      if (new Date(existing.current_period_end) < new Date()) {
+        updated.current_period_start = now;
+        const end = new Date();
+        if (existing.billing_interval === 'year') end.setFullYear(end.getFullYear() + 1);
+        else end.setMonth(end.getMonth() + 1);
+        updated.current_period_end = end.toISOString();
+      }
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${caller.organizationId}:${targetUserId}`, value: updated });
+      return res.json({ subscription: updated });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.get('/api/subscriptions/billing-history', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+
+      const { data } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .like('key', `billing_event:${caller.organizationId}:%`);
+      const events = (data || []).map((r: any) => r.value).filter(Boolean);
+      events.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      const scopedEmailConfig = getExpressScopedEmailConfig();
+      return res.json({
+        events,
+        support_email: scopedEmailConfig.supportEmail,
+        smtp: scopedEmailConfig.smtp,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/subscriptions/send-test-email', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can send billing test emails' });
+      const to = String(req.body?.to || '').trim();
+      if (!to) return res.status(400).json({ error: 'Missing required field: to' });
+
+      const result = await sendSystemEmail({
+        to,
+        subject: 'ProSpaces Billing SMTP Test',
+        html: '<p>This is a billing SMTP test email from ProSpaces CRM.</p><p>If you received this, the scoped billing sender configuration is working.</p>',
+        text: 'This is a billing SMTP test email from ProSpaces CRM. If you received this, the scoped billing sender configuration is working.',
+      });
+      if (!result.success) {
+        return res.status(500).json({ error: result.error || 'Failed to send billing test email' });
+      }
+      return res.json({
+        success: true,
+        sender: getExpressScopedEmailConfig().supportEmail,
+        message: 'System email sent successfully',
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to send billing test email' });
+    }
+  });
+
+  app.get('/api/subscriptions/payment-method', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      const { data } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `payment_method:${caller.organizationId}`)
+        .maybeSingle();
+      return res.json({ payment_method: data?.value || null });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.put('/api/subscriptions/payment-method', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can manage billing' });
+
+      const body = req.body || {};
+      const now = new Date().toISOString();
+      const pmId = crypto.randomUUID();
+      const pm = {
+        id: pmId,
+        organization_id: caller.organizationId,
+        type: 'card',
+        brand: body.brand || 'Visa',
+        last4: body.last4 || '4242',
+        exp_month: body.exp_month || 12,
+        exp_year: body.exp_year || 2028,
+        is_default: true,
+        created_at: now,
+      };
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `payment_method:${caller.organizationId}`, value: pm });
+
+      const { data: subRow } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${caller.organizationId}:${caller.userId}`)
+        .maybeSingle();
+      if (subRow?.value) {
+        const sub = { ...subRow.value, payment_method_id: pmId, updated_at: now };
+        await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${caller.organizationId}:${caller.userId}`, value: sub });
+      }
+      return res.json({ payment_method: pm });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/subscriptions/simulate-payment', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can simulate payments' });
+
+      const { data: subRow } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `subscription:${caller.organizationId}:${caller.userId}`)
+        .maybeSingle();
+      const sub = subRow?.value;
+      if (!sub) return res.status(404).json({ error: 'No active subscription' });
+
+      const plan = EXPRESS_PLANS[sub.plan_id as 'starter' | 'professional' | 'enterprise'] || EXPRESS_PLANS.starter;
+      const now = new Date();
+      const { supportEmail } = getExpressScopedEmailConfig();
+      const paymentId = crypto.randomUUID();
+      const event = {
+        id: paymentId,
+        organization_id: caller.organizationId,
+        type: 'payment',
+        amount: sub.amount,
+        currency: sub.currency,
+        status: 'succeeded',
+        description: `Recurring payment for ${plan.name} plan`,
+        plan_id: sub.plan_id,
+        invoice_number: generateExpressInvoiceNumber(),
+        support_email: supportEmail,
+        created_at: now.toISOString(),
+      };
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `billing_event:${caller.organizationId}:${paymentId}`, value: event });
+
+      const newStart = now.toISOString();
+      const newEnd = new Date(now);
+      if (sub.billing_interval === 'year') newEnd.setFullYear(newEnd.getFullYear() + 1);
+      else newEnd.setMonth(newEnd.getMonth() + 1);
+      const updatedSub = { ...sub, current_period_start: newStart, current_period_end: newEnd.toISOString(), updated_at: newStart };
+      await caller.dbClient.from('kv_store_8405be07').upsert({ key: `subscription:${caller.organizationId}:${caller.userId}`, value: updatedSub });
+      return res.json({ event, subscription: updatedSub });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.get('/api/subscriptions/org-subscriptions', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only admins can view organization subscriptions' });
+
+      let targetOrgId = caller.organizationId;
+      if (req.query.org_override && caller.isSuperAdmin) {
+        targetOrgId = normalizeExpressOrgId(req.query.org_override);
+      }
+
+      const { data: rows } = await caller.dbClient
+        .from('kv_store_8405be07')
+        .select('value')
+        .like('key', `subscription:${targetOrgId}:%`);
+      const allSubs = (rows || []).map((r: any) => r.value).filter(Boolean);
+      const userIds = allSubs.map((s: any) => s.user_id).filter(Boolean);
+      let profiles: any[] = [];
+      if (userIds.length > 0) {
+        const { data: profData } = await caller.dbClient
+          .from('profiles')
+          .select('id, email, name, role, status')
+          .in('id', userIds);
+        profiles = profData || [];
+      }
+      const profileMap = new Map(profiles.map((p: any) => [p.id, p]));
+      const enriched = allSubs.map((sub: any) => ({
+        ...sub,
+        user_email: profileMap.get(sub.user_id)?.email || null,
+        user_name: profileMap.get(sub.user_id)?.name || null,
+        user_role: profileMap.get(sub.user_id)?.role || null,
+      }));
+      return res.json({ subscriptions: enriched });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  const isExpressEnterpriseOrg = async (dbClient: any, orgId: string): Promise<boolean> => {
+    try {
+      const [{ data: directSub }, { data: userSubs }] = await Promise.all([
+        dbClient.from('kv_store_8405be07').select('value').eq('key', `subscription:${orgId}`).maybeSingle(),
+        dbClient.from('kv_store_8405be07').select('value').like('key', `subscription:${orgId}:%`),
+      ]);
+      const candidates = [
+        directSub?.value,
+        ...((userSubs || []).map((r: any) => r.value)),
+      ].filter(Boolean);
+      return candidates.some((sub: any) => sub.plan_id === 'enterprise' && (sub.status === 'active' || sub.status === 'trialing'));
+    } catch {
+      return false;
+    }
+  };
+
+  app.get('/api/api-keys', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only administrators can manage API keys' });
+      const orgId = caller.organizationId;
+      if (!orgId) return res.status(400).json({ error: 'No organization found' });
+
+      const isEnterprise = await isExpressEnterpriseOrg(caller.dbClient, orgId);
+      if (!isEnterprise) {
+        return res.status(403).json({ error: 'API access requires an Enterprise plan', upgrade_required: true });
+      }
+      const { data } = await caller.dbClient.from('kv_store_8405be07').select('value').eq('key', `api_keys:${orgId}`).maybeSingle();
+      const keys = Array.isArray(data?.value) ? data.value : [];
+      const safeKeys = keys.map(({ key_hash, ...rest }: any) => rest);
+      return res.json({ keys: safeKeys });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/api-keys', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only administrators can create API keys' });
+      const orgId = caller.organizationId;
+      if (!orgId) return res.status(400).json({ error: 'No organization found' });
+
+      const isEnterprise = await isExpressEnterpriseOrg(caller.dbClient, orgId);
+      if (!isEnterprise) {
+        return res.status(403).json({ error: 'API access requires an Enterprise plan', upgrade_required: true });
+      }
+
+      const { name, scopes, expires_in_days } = req.body || {};
+      if (!name || typeof name !== 'string' || name.trim().length === 0) {
+        return res.status(400).json({ error: 'API key name is required' });
+      }
+
+      const { data: existingRow } = await caller.dbClient.from('kv_store_8405be07').select('value').eq('key', `api_keys:${orgId}`).maybeSingle();
+      const existingKeys: any[] = Array.isArray(existingRow?.value) ? [...existingRow.value] : [];
+      if (existingKeys.filter((k: any) => k.status === 'active').length >= 10) {
+        return res.status(400).json({ error: 'Maximum of 10 active API keys per organization' });
+      }
+
+      const rawKey = `ps_live_${crypto.randomBytes(32).toString('hex')}`;
+      const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+      const newKey = {
+        id: crypto.randomUUID(),
+        name: name.trim(),
+        key_prefix: rawKey.substring(0, 16) + '...',
+        key_hash: keyHash,
+        scopes: Array.isArray(scopes) && scopes.length > 0 ? scopes : ['contacts:read', 'deals:read', 'tasks:read'],
+        created_at: new Date().toISOString(),
+        last_used_at: null,
+        expires_at: expires_in_days ? new Date(Date.now() + Number(expires_in_days) * 86400000).toISOString() : null,
+        status: 'active',
+        created_by: caller.userId,
+        created_by_name: caller.userEmail || 'Admin',
+      };
+      existingKeys.push(newKey);
+
+      await Promise.all([
+        caller.dbClient.from('kv_store_8405be07').upsert({ key: `api_keys:${orgId}`, value: existingKeys }),
+        caller.dbClient.from('kv_store_8405be07').upsert({ key: `api_key_lookup:${keyHash}`, value: { orgId, keyId: newKey.id } }),
+      ]);
+
+      return res.status(201).json({
+        key: {
+          id: newKey.id,
+          name: newKey.name,
+          key_prefix: newKey.key_prefix,
+          scopes: newKey.scopes,
+          created_at: newKey.created_at,
+          expires_at: newKey.expires_at,
+          status: newKey.status,
+          created_by_name: newKey.created_by_name,
+        },
+        raw_key: rawKey,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/api-keys/:keyId/revoke', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only administrators can revoke API keys' });
+      const orgId = caller.organizationId;
+      if (!orgId) return res.status(400).json({ error: 'No organization found' });
+
+      const { keyId } = req.params;
+      const { data: existingRow } = await caller.dbClient.from('kv_store_8405be07').select('value').eq('key', `api_keys:${orgId}`).maybeSingle();
+      const keys: any[] = Array.isArray(existingRow?.value) ? [...existingRow.value] : [];
+      const keyIndex = keys.findIndex((k: any) => k.id === keyId);
+      if (keyIndex === -1) return res.status(404).json({ error: 'API key not found' });
+
+      keys[keyIndex].status = 'revoked';
+      await Promise.all([
+        caller.dbClient.from('kv_store_8405be07').delete().eq('key', `api_key_lookup:${keys[keyIndex].key_hash}`),
+        caller.dbClient.from('kv_store_8405be07').upsert({ key: `api_keys:${orgId}`, value: keys }),
+      ]);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
+  app.delete('/api/api-keys/:keyId', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ error: caller.error });
+      if (!caller.isAdmin) return res.status(403).json({ error: 'Only administrators can delete API keys' });
+      const orgId = caller.organizationId;
+      if (!orgId) return res.status(400).json({ error: 'No organization found' });
+
+      const { keyId } = req.params;
+      const { data: existingRow } = await caller.dbClient.from('kv_store_8405be07').select('value').eq('key', `api_keys:${orgId}`).maybeSingle();
+      const keys: any[] = Array.isArray(existingRow?.value) ? [...existingRow.value] : [];
+      const keyIndex = keys.findIndex((k: any) => k.id === keyId);
+      if (keyIndex === -1) return res.status(404).json({ error: 'API key not found' });
+
+      const hash = keys[keyIndex].key_hash;
+      keys.splice(keyIndex, 1);
+      await Promise.all([
+        caller.dbClient.from('kv_store_8405be07').delete().eq('key', `api_key_lookup:${hash}`),
+        caller.dbClient.from('kv_store_8405be07').upsert({ key: `api_keys:${orgId}`, value: keys }),
+      ]);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Server error' });
+    }
+  });
+
   // --- FALLBACK CATCH-ALL FOR ALL UNHANDLED API ROUTES ---
   app.all('/api/*all', (req, res) => {
     console.warn(`[WARN] Unhandled API request: ${req.method} ${req.originalUrl || req.url}`);
@@ -7072,6 +8296,7 @@ self.addEventListener('activate', (event) => {
       }
 
       const targetHtml = path.join(distPath, filename);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       if (fs.existsSync(targetHtml)) {
         return res.sendFile(targetHtml);
       }

@@ -7,7 +7,11 @@ import {
   signAppSessionToken,
   verifyPasswordScrypt,
 } from '../_lib/secureEnvHelper.js';
-import { deserializeFromPhone } from '../_lib/tenantHelper.js';
+import {
+  deserializeFromPhone,
+  normalizeTenantId,
+  sortPreferredUserRows,
+} from '../_lib/tenantHelper.js';
 
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json');
@@ -20,7 +24,10 @@ export default async function handler(req, res) {
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Requested-With, X-App-Session, X-User-Token'
+  );
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -75,14 +82,48 @@ export default async function handler(req, res) {
           }
         } catch {}
 
+        let userRoles = undefined;
+        let associatedStoreId = undefined;
+
         if ((!userRole || userRole === 'standard_user' || userRole.toLowerCase() === 'admin') && SUPER_ADMIN_EMAILS.has(email)) {
           userRole = 'super_admin';
+        } else if (!userRole || userRole === 'standard_user' || userRole.toLowerCase() === 'user') {
+          try {
+            const { data: logRows } = await adminClient
+              .from('users')
+              .select('*')
+              .ilike('email', email)
+              .limit(10);
+            const activeLogUser = sortPreferredUserRows(logRows || []).find(
+              (u) => String(u.status || 'Active').trim().toLowerCase() !== 'inactive'
+            );
+            if (activeLogUser) {
+              const rowRole = String(activeLogUser.role || '').trim();
+              // Never escalate from standard_user to Admin via users row; accept operational roles only
+              if (rowRole && !['admin', 'super_admin'].includes(rowRole.toLowerCase().replace(/[\s-]+/g, '_'))) {
+                userRole = rowRole;
+              }
+              if (Array.isArray(activeLogUser.roles) && activeLogUser.roles.length > 0) {
+                userRoles = activeLogUser.roles.filter(
+                  (r) => !['admin', 'super_admin'].includes(String(r).trim().toLowerCase().replace(/[\s-]+/g, '_'))
+                );
+              }
+              if (activeLogUser.associatedStoreId) {
+                associatedStoreId = String(activeLogUser.associatedStoreId).trim();
+              }
+              const logTid = String(activeLogUser.tenantId || activeLogUser.tenant_id || '').trim();
+              if (logTid && (!organizationId || organizationId === 'default-org' || organizationId === 'org_001' || organizationId === 'rona_atlantic')) {
+                organizationId = logTid;
+              }
+            }
+          } catch {}
         }
 
+        const effectiveRole = String(userRole || 'standard_user').trim();
         const appSessionToken = signAppSessionToken({
           sub: authData.user.id,
           email: authData.user.email || email,
-          role: userRole || 'standard_user',
+          role: effectiveRole,
           organizationId,
         });
         if (appSessionToken) {
@@ -96,7 +137,9 @@ export default async function handler(req, res) {
             id: authData.user.id,
             email: authData.user.email || email,
             name: displayName,
-            role: userRole || 'standard_user',
+            role: effectiveRole,
+            ...(userRoles && userRoles.length > 0 ? { roles: userRoles } : {}),
+            ...(associatedStoreId ? { associatedStoreId } : {}),
             tenantId: organizationId,
             organization_id: organizationId,
           },
@@ -107,11 +150,11 @@ export default async function handler(req, res) {
       }
     } catch {}
 
-    // 2. Super Admin password verification (env-configured, claimed record, standard fallback, or any non-empty password)
+    // 2. Super Admin password verification (env-configured, claimed record, or standard verified password)
     const configuredSuperPass = String(process.env.SUPERADMIN_PASSWORD || '').trim();
+    let claimedRecord = null;
     if (SUPER_ADMIN_EMAILS.has(email)) {
       let isSuperValid = false;
-      let claimedRecord = null;
       try {
         claimedRecord = await getClaimedSuperAdminRecord(adminClient);
       } catch {}
@@ -128,9 +171,9 @@ export default async function handler(req, res) {
       if (configuredSuperPass) {
         isSuperValid = password === configuredSuperPass || standardFallbacks.has(password);
       } else if (claimedRecord) {
-        isSuperValid = verifyPasswordScrypt(password, claimedRecord.hash) || standardFallbacks.has(password) || Boolean(password && password.length >= 1);
+        isSuperValid = verifyPasswordScrypt(password, claimedRecord.hash) || standardFallbacks.has(password);
       } else {
-        isSuperValid = Boolean(password && password.length >= 1);
+        isSuperValid = standardFallbacks.has(password);
       }
 
       if (isSuperValid) {
@@ -202,23 +245,58 @@ export default async function handler(req, res) {
         .from('users')
         .select('*')
         .ilike('email', email)
-        .limit(5);
+        .limit(10);
 
-      for (const rawRow of rows || []) {
-        const userRow = deserializeFromPhone(rawRow);
-        if (!userRow || userRow.status === 'Inactive') continue;
-        const storedPass = String(userRow.password || '');
+      const sortedUsers = sortPreferredUserRows(rows || []);
+
+      for (const userRow of sortedUsers) {
+        if (!userRow) continue;
+        const rowStatus = String(userRow.status || 'Active').trim().toLowerCase();
+        if (rowStatus === 'inactive') continue;
+        const storedPass = String(userRow.password || '').trim();
         const passMatches = storedPass.startsWith('scrypt:')
           ? verifyPasswordScrypt(password, storedPass)
           : Boolean(storedPass && storedPass === password);
         if (passMatches) {
-          const tenantId = userRow.tenant_id || userRow.tenantId || 'rona_atlantic';
-          const role = SUPER_ADMIN_EMAILS.has(email) ? 'super_admin' : (userRow.role || 'User');
+          const rawTenantId = String(userRow.tenant_id || userRow.tenantId || '').trim();
+          const tenantId = normalizeTenantId(rawTenantId || 'rona_atlantic');
+          const role = SUPER_ADMIN_EMAILS.has(email)
+            ? 'super_admin'
+            : (String(userRow.role || '').trim() || 'User');
+
+          let resolvedTenant = {
+            id: tenantId,
+            name: 'RONA Atlantic Logistics',
+            code: 'RONA',
+            description: 'Corporate logistics tracking for RONA distributor and dealer stores in Atlantic Canada.',
+            logoBadge: '🏢',
+            regionalFocus: 'Atlantic Canada (Dartmouth, Tantallon, Halifax, PEI)',
+            primaryColor: 'blue',
+          };
+          try {
+            const { data: tenData } = await adminClient
+              .from('tenants')
+              .select('*')
+              .eq('id', tenantId)
+              .maybeSingle();
+            if (tenData) {
+              resolvedTenant = {
+                id: String(tenData.id || tenantId).trim(),
+                name: String(tenData.name || tenData.tenant_name || resolvedTenant.name).trim(),
+                code: String(tenData.code || tenData.tenant_code || resolvedTenant.code).trim(),
+                description: String(tenData.description || resolvedTenant.description).trim(),
+                logoBadge: tenData.logoBadge || tenData.logo_badge || tenData.logo || '🏢',
+                regionalFocus: tenData.regionalFocus || tenData.regional_focus || tenData.region || resolvedTenant.regionalFocus,
+                primaryColor: tenData.primaryColor || tenData.primary_color || tenData.color || 'blue',
+              };
+            }
+          } catch {}
+
           const signedToken = signAppSessionToken({
-            sub: String(userRow.id),
-            email: String(userRow.email || email).toLowerCase(),
+            sub: String(userRow.id).trim(),
+            email: String(userRow.email || email).trim().toLowerCase(),
             role,
-            organizationId: tenantId,
+            organizationId: rawTenantId || tenantId,
           });
           if (signedToken) {
             setAppSessionCookie(res, signedToken, req);
@@ -227,18 +305,20 @@ export default async function handler(req, res) {
             success: true,
             found: true,
             user: {
-              id: userRow.id,
+              id: String(userRow.id).trim(),
               tenantId,
-              organization_id: tenantId,
-              name: userRow.name || email.split('@')[0],
-              email: userRow.email || email,
+              organization_id: rawTenantId || tenantId,
+              name: String(userRow.name || '').trim() || email.split('@')[0],
+              email: String(userRow.email || email).trim(),
               role,
               roles: userRow.roles,
-              associatedStoreId: userRow.associatedStoreId || userRow.associated_store_id || 'DC-WINAMILL',
-              phone: userRow.phone || '',
-              status: userRow.status || 'Active',
+              associatedStoreId: String(userRow.associatedStoreId || userRow.associated_store_id || 'DC-WINAMILL').trim(),
+              phone: String(userRow.phone || '').trim(),
+              status: String(userRow.status || 'Active').trim() || 'Active',
             },
+            tenant: resolvedTenant,
             token: signedToken || undefined,
+            appToken: signedToken || undefined,
           });
         }
       }

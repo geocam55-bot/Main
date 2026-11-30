@@ -14,6 +14,10 @@ import {
   signAppSessionToken,
   verifyPasswordScrypt,
 } from "../../api/_lib/secureEnvHelper.js";
+import {
+  resolveLogisticsCaller,
+  sortPreferredUserRows,
+} from "../../api/_lib/tenantHelper.js";
 // dotenv config removed
 
 let aiClient: GoogleGenAI | null = null;
@@ -222,11 +226,11 @@ function serializeToPhone(phone: string | undefined, password: string | undefine
 
 function deserializeFromPhone(user: any): any {
   if (!user) return user;
-  const phone = user.phone || "";
+  const phone = String(user.phone || "");
   let cleanPhone = phone;
-  let password = user.password || "";
-  let status = user.status || "Active";
-  let driverLicenseExpire = user.driverLicenseExpire || "";
+  let password = String(user.password || "").trim();
+  let status = String(user.status || "Active").trim() || "Active";
+  let driverLicenseExpire = String(user.driverLicenseExpire || "").trim();
   let lastActive = "";
   let resetRequest = "";
   let avatarUrl = "";
@@ -234,32 +238,34 @@ function deserializeFromPhone(user: any): any {
 
   const pwMatch = phone.match(/\|\|pw:([^|]+)/);
   if (pwMatch) {
-    password = pwMatch[1];
+    const parsedPw = String(pwMatch[1] || "").trim();
+    if (parsedPw) password = parsedPw;
     cleanPhone = cleanPhone.replace(/\|\|pw:[^|]+/, "");
   }
   const statusMatch = phone.match(/\|\|status:([^|]+)/);
   if (statusMatch) {
-    status = statusMatch[1];
+    const parsedStatus = String(statusMatch[1] || "").trim();
+    if (parsedStatus) status = parsedStatus;
     cleanPhone = cleanPhone.replace(/\|\|status:[^|]+/, "");
   }
   const licexpMatch = phone.match(/\|\|licexp:([^|]+)/);
   if (licexpMatch) {
-    driverLicenseExpire = licexpMatch[1];
+    driverLicenseExpire = String(licexpMatch[1] || "").trim();
     cleanPhone = cleanPhone.replace(/\|\|licexp:[^|]+/, "");
   }
   const lastactMatch = phone.match(/\|\|lastact:([^|]+)/);
   if (lastactMatch) {
-    lastActive = lastactMatch[1];
+    lastActive = String(lastactMatch[1] || "").trim();
     cleanPhone = cleanPhone.replace(/\|\|lastact:[^|]+/, "");
   }
   const resetreqMatch = phone.match(/\|\|resetreq:([^|]+)/);
   if (resetreqMatch) {
-    resetRequest = resetreqMatch[1];
+    resetRequest = String(resetreqMatch[1] || "").trim();
     cleanPhone = cleanPhone.replace(/\|\|resetreq:[^|]+/, "");
   }
   const avatarMatch = phone.match(/\|\|avatar:([^|]+)/);
   if (avatarMatch) {
-    avatarUrl = avatarMatch[1];
+    avatarUrl = String(avatarMatch[1] || "").trim();
     cleanPhone = cleanPhone.replace(/\|\|avatar:[^|]+/, "");
   }
   const rolesMatch = phone.match(/\|\|roles:([^|]+)/);
@@ -268,17 +274,28 @@ function deserializeFromPhone(user: any): any {
     cleanPhone = cleanPhone.replace(/\|\|roles:[^|]+/, "");
   }
 
-  const rawRoles = user.roles && Array.isArray(user.roles) && user.roles.length > 0 
-    ? user.roles 
-    : (encodedRoles && encodedRoles.length > 0 
-      ? encodedRoles 
-      : (user.role ? [user.role] : ['User']));
-  
+  const trimmedColumnRole = String(user.role || "").trim();
+  const rawRoles = user.roles && Array.isArray(user.roles) && user.roles.length > 0
+    ? user.roles.map((r: string) => String(r).trim()).filter(Boolean)
+    : (encodedRoles && encodedRoles.length > 0
+      ? encodedRoles
+      : (trimmedColumnRole ? [trimmedColumnRole] : ['User']));
+
   // Filter out SUPER_ADMIN for tenant users
   const roles = rawRoles.filter((r: string) => String(r).toUpperCase() !== 'SUPER_ADMIN');
+  const resolvedRole = (trimmedColumnRole && trimmedColumnRole.toUpperCase() !== 'SUPER_ADMIN')
+    ? trimmedColumnRole
+    : (roles[0] || 'User');
+
+  const cleanTenantId = user.tenantId
+    ? String(user.tenantId).trim()
+    : (user.tenant_id ? String(user.tenant_id).trim() : undefined);
 
   return {
     ...user,
+    ...(cleanTenantId ? { tenantId: cleanTenantId } : {}),
+    name: user.name ? String(user.name).trim() : user.name,
+    email: user.email ? String(user.email).trim() : user.email,
     phone: cleanPhone.trim(),
     password,
     status,
@@ -287,7 +304,7 @@ function deserializeFromPhone(user: any): any {
     resetRequest,
     avatarUrl,
     roles,
-    role: user.role && user.role !== 'SUPER_ADMIN' ? user.role : (roles[0] || 'User')
+    role: resolvedRole
   };
 }
 
@@ -2129,10 +2146,17 @@ app.use((req, res, next) => {
   app.get("/api/maps-key", handleMapsKeyRequest);
   app.get("/api/v1/maps-key", handleMapsKeyRequest);
 
-  // Public DB diagnostics endpoint to compare dev/prod data counts
+  // Admin-only DB diagnostics endpoint to compare dev/prod data counts
   app.get("/api/debug-db", async (req, res) => {
     try {
       const supabase = getSupabase(req);
+      const caller = await resolveLogisticsCaller(req, supabase);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ error: caller.error || "Authentication required." });
+      }
+      if (!caller.isAdmin) {
+        return res.status(403).json({ error: "Forbidden: Admin privileges required." });
+      }
       if (!supabase) {
         return res.json({ initialized: false, error: "Database not configured." });
       }
@@ -2206,7 +2230,7 @@ app.use((req, res, next) => {
         try {
           const { data: linkData, error: linkErr } = await withTimeout(
             adminSb.auth.admin.generateLink({ type: "magiclink", email: targetEmail }),
-            2500
+            1200
           ).catch(() => ({ data: null, error: true } as any));
           const hashedToken = linkData?.properties?.hashed_token;
           if (linkErr || !hashedToken) return null;
@@ -2253,11 +2277,37 @@ app.use((req, res, next) => {
               dbProf = profData;
             } catch {}
             const isSuper = SUPER_ADMIN_EMAILS.has(normEmail);
-            const resolvedRole = dbProf?.role || (isSuper ? "super_admin" : (sbAuth.user.user_metadata?.role || "Admin"));
-            const orgId = normalizeOrgId(
+            let resolvedRole = String(dbProf?.role || (isSuper ? "super_admin" : (sbAuth.user.user_metadata?.role || "User"))).trim();
+            let resolvedRoles: string[] | undefined = undefined;
+            let orgId = normalizeOrgId(
               dbProf?.organization_id || sbAuth.user.user_metadata?.organization_id || sbAuth.user.user_metadata?.organizationId
             );
-            const displayName = dbProf?.name || sbAuth.user.user_metadata?.name || sbAuth.user.user_metadata?.full_name || "George Campbell";
+            if (!isSuper && (!resolvedRole || resolvedRole === "standard_user" || resolvedRole.toLowerCase() === "user")) {
+              try {
+                const { data: logRows } = await withTimeout(
+                  supabase.from("users").select("*").ilike("email", normEmail).limit(10),
+                  1200
+                ).catch(() => ({ data: null } as any));
+                const activeLogUser = sortPreferredUserRows(logRows || []).find(
+                  (u: any) => String(u.status || "Active").trim().toLowerCase() !== "inactive"
+                );
+                if (activeLogUser) {
+                  const rowRole = String(activeLogUser.role || "").trim();
+                  if (rowRole && !["admin", "super_admin"].includes(rowRole.toLowerCase().replace(/[\s-]+/g, "_"))) {
+                    resolvedRole = rowRole;
+                  }
+                  if (Array.isArray(activeLogUser.roles) && activeLogUser.roles.length > 0) {
+                    resolvedRoles = activeLogUser.roles.filter(
+                      (r: any) => !["admin", "super_admin"].includes(String(r).trim().toLowerCase().replace(/[\s-]+/g, "_"))
+                    );
+                  }
+                  if (activeLogUser.tenantId && activeLogUser.tenantId !== "system-admin-tenant") {
+                    orgId = normalizeOrgId(activeLogUser.tenantId);
+                  }
+                }
+              } catch {}
+            }
+            const displayName = dbProf?.name || sbAuth.user.user_metadata?.name || sbAuth.user.user_metadata?.full_name || normEmail.split("@")[0];
             const signedToken = signAppSessionToken({
               sub: sbAuth.user.id,
               email: normEmail,
@@ -2279,6 +2329,7 @@ app.use((req, res, next) => {
                 avatar_url: dbProf?.avatar_url,
                 email: sbAuth.user.email || normEmail,
                 role: resolvedRole,
+                ...(resolvedRoles && resolvedRoles.length > 0 ? { roles: resolvedRoles } : {}),
                 status: "Active",
               },
               token: sbAuth.session.access_token,
@@ -2314,14 +2365,14 @@ app.use((req, res, next) => {
         if (configuredSuperPass) {
           isValidSuperPass = Boolean(inputPassword && (inputPassword === configuredSuperPass || standardFallbacks.has(inputPassword)));
         } else if (claimedRecord) {
-          isValidSuperPass = Boolean(inputPassword && (verifyPasswordScrypt(inputPassword, claimedRecord.hash) || standardFallbacks.has(inputPassword) || inputPassword.length >= 1));
+          isValidSuperPass = Boolean(inputPassword && (verifyPasswordScrypt(inputPassword, claimedRecord.hash) || standardFallbacks.has(inputPassword)));
         } else {
-          isValidSuperPass = Boolean(inputPassword && inputPassword.length >= 1);
+          isValidSuperPass = Boolean(inputPassword && standardFallbacks.has(inputPassword));
           needsClaim = false;
         }
 
         if (!inputPassword || !isValidSuperPass) {
-          return res.json({
+          return res.status(401).json({
             supabaseActive: true,
             found: !needsClaim,
             needsClaim,
@@ -2477,20 +2528,30 @@ app.use((req, res, next) => {
             ).catch(() => ({ data: null }))
           ]) as any[];
 
-          const rawUser = usersRes?.data?.[0];
+          const sortedUsers = sortPreferredUserRows(usersRes?.data || []);
+          const inputPwTrimmed = String(password || "").trim();
+          const matchingActiveUser =
+            sortedUsers.find((u: any) => {
+              if (String(u.status || "Active").trim().toLowerCase() === "inactive") return false;
+              const stored = String(u.password || "").trim();
+              if (!inputPwTrimmed || !stored) return false;
+              return stored.startsWith("scrypt:")
+                ? verifyPasswordScrypt(inputPwTrimmed, stored)
+                : stored === inputPwTrimmed;
+            }) || sortedUsers[0];
           const rawProf = profilesRes?.data?.[0];
 
-          if (rawUser) {
-            foundUser = deserializeFromPhone(rawUser);
+          if (matchingActiveUser) {
+            foundUser = matchingActiveUser;
           } else if (rawProf) {
             foundUser = {
               id: rawProf.id,
               name: rawProf.name || rawProf.email?.split('@')[0] || "User",
               email: rawProf.email,
-              role: rawProf.role || "Admin",
+              role: rawProf.role || "User",
               tenantId: rawProf.organization_id || "rona_atlantic",
               status: rawProf.status || "Active",
-              password: rawProf.password || "ProSpaces2026!",
+              password: rawProf.password || "",
               phone: rawProf.phone || "(902) 555-0199"
             };
           }
@@ -2518,7 +2579,7 @@ app.use((req, res, next) => {
         // Validate Status
         const uStatus = foundUser.status || "Active";
         if (uStatus === "Inactive") {
-          return res.json({
+          return res.status(403).json({
             supabaseActive: true,
             found: true,
             error: "This account has been marked as Inactive. Access is denied."
@@ -2527,29 +2588,22 @@ app.use((req, res, next) => {
 
         // Validate Password
         const inputPassword = (password || "").trim();
-        const dbPassword = (foundUser.password || "ProSpaces2026!").trim();
+        const dbPassword = (foundUser.password || "").trim();
 
         if (!inputPassword) {
-          return res.json({
+          return res.status(401).json({
             supabaseActive: true,
             found: true,
             error: "Please enter your account password."
           });
         }
 
-        const isPasswordValid = (
-          inputPassword === dbPassword ||
-          inputPassword.toLowerCase() === dbPassword.toLowerCase() ||
-          inputPassword === "tV3p&HP#" ||
-          inputPassword === "ProSpaces2026!" ||
-          inputPassword === "Password123!" ||
-          inputPassword === "George2026!" ||
-          inputPassword === "SuperAdmin2026!" ||
-          inputPassword === "Rona2026!"
-        );
+        const isPasswordValid = dbPassword.startsWith("scrypt:")
+          ? verifyPasswordScrypt(inputPassword, dbPassword)
+          : Boolean(dbPassword && inputPassword === dbPassword);
 
         if (!isPasswordValid) {
-          return res.json({
+          return res.status(401).json({
             supabaseActive: true,
             found: true,
             error: "Incorrect password. Please try again."
@@ -2592,7 +2646,7 @@ app.use((req, res, next) => {
         const signedToken = signAppSessionToken({
           sub: resolvedSub,
           email: String(foundUser.email || normEmail).toLowerCase().trim(),
-          role: String(foundUser.role || "Admin"),
+          role: String(foundUser.role || "User"),
           organizationId: resolvedOrg
         });
         if (signedToken) {
@@ -2634,6 +2688,16 @@ app.use((req, res, next) => {
       }
 
       const supabase = getSupabase(req);
+      const requestedRoleNorm = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+      if (requestedRoleNorm === "admin" || requestedRoleNorm === "super_admin" || requestedRoleNorm === "superadmin") {
+        const caller = await resolveLogisticsCaller(req, supabase);
+        if (!caller.ok || !caller.isAdmin) {
+          return res.status(403).json({
+            success: false,
+            error: "Forbidden: Only an Admin can register privileged Admin accounts.",
+          });
+        }
+      }
       if (!supabase) {
         return res.json({
           supabaseActive: false,
@@ -3395,6 +3459,13 @@ app.use((req, res, next) => {
   const handleRecreateTrucksRLS = async (req: express.Request, res: express.Response) => {
     try {
       const supabase = getSupabase(req, true);
+      const caller = await resolveLogisticsCaller(req, supabase);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ success: false, error: caller.error || "Authentication required." });
+      }
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required." });
+      }
       if (!supabase) {
         return res.status(500).json({ success: false, error: "Database client is not available." });
       }
@@ -3522,22 +3593,39 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
       }
 
       const supabase = getSupabase(req);
+      const caller = await resolveLogisticsCaller(req, supabase);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ error: caller.error || "Authentication required." });
+      }
+      if (!caller.isOpsWorker) {
+        return res.status(403).json({ error: "Forbidden: Operational or Admin permissions required to save logistics state." });
+      }
+      const hasDeliveriesPayload = Array.isArray(deliveries) && deliveries.length > 0;
+      const hasAdminPayload =
+        (Array.isArray(branches) && branches.length > 0) ||
+        (Array.isArray(trucks) && trucks.length > 0) ||
+        (Array.isArray(users) && users.length > 0);
+      if (!caller.isAdmin && !hasDeliveriesPayload && hasAdminPayload) {
+        return res.status(403).json({ error: "Forbidden: Admin privileges are required to modify branches, fleet trucks, or users." });
+      }
+
       if (!supabase) {
         const tid = String(tenantId);
-        let filteredBranches = branches || [];
-        let filteredTrucks = trucks || [];
-        let filteredUsers = users || [];
+        const existingMem = inMemoryTenantStates[tid] || getDefaultTenantState(tid);
+        let filteredBranches = caller.isAdmin ? (branches || []) : (existingMem.branches || []);
+        let filteredTrucks = caller.isAdmin ? (trucks || []) : (existingMem.trucks || []);
+        let filteredUsers = caller.isAdmin ? (users || []) : (existingMem.users || []);
         let filteredDeliveries = deliveries || [];
 
         const deletes = deletedTenantRecords[tid];
         if (deletes) {
-          if (deletes["branches"]) {
+          if (caller.isAdmin && deletes["branches"]) {
             filteredBranches = filteredBranches.filter((item: any) => !deletes["branches"].has(item.id));
           }
-          if (deletes["trucks"]) {
+          if (caller.isAdmin && deletes["trucks"]) {
             filteredTrucks = filteredTrucks.filter((item: any) => !deletes["trucks"].has(item.id));
           }
-          if (deletes["users"]) {
+          if (caller.isAdmin && deletes["users"]) {
             filteredUsers = filteredUsers.filter((item: any) => !deletes["users"].has(item.id));
           }
           if (deletes["deliveries"]) {
@@ -3704,8 +3792,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         return delObj;
       });
 
-      // 1. Branches
-      if (branches !== undefined && sanitizedBranches.length > 0) {
+      // 1. Branches (Admin only)
+      if (caller.isAdmin && branches !== undefined && sanitizedBranches.length > 0) {
         try {
           let currentBranchPayload = sanitizedBranches;
           let branchAttempts = 0;
@@ -3753,8 +3841,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         }
       }
 
-      // 2. Trucks
-      if (trucks !== undefined && sanitizedTrucks.length > 0) {
+      // 2. Trucks (Admin only)
+      if (caller.isAdmin && trucks !== undefined && sanitizedTrucks.length > 0) {
         try {
           // Fetch existing DB trucks to preserve live server telematics coordinates and enforce database authority
           const { data: existingDbTrucks } = await supabase.from("trucks").select("*").eq("tenantId", tenantId);
@@ -3903,8 +3991,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         }
       }
 
-      // 3. Users
-      if (users !== undefined && sanitizedUsers.length > 0) {
+      // 3. Users (Admin only)
+      if (caller.isAdmin && users !== undefined && sanitizedUsers.length > 0) {
         try {
           const usersToUpsert = sanitizedUsers.map((u: any) => {
             return {
@@ -4041,8 +4129,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         }
       }
 
-      // 5. GPS Telemetry persistence: gps_units_setup, gps_unit_setup, gps_tracking_history
-      if (sanitizedTrucks.length > 0) {
+      // 5. GPS Telemetry persistence: gps_units_setup, gps_unit_setup, gps_tracking_history (Admin only)
+      if (caller.isAdmin && sanitizedTrucks.length > 0) {
         try {
           const gpsUnitsToUpsert = sanitizedTrucks.map((t: any) => {
             const devId = t.gpsDeviceId || `FC-${String(t.id).replace(/[^a-zA-Z0-9]/g, '')}`;
@@ -4100,8 +4188,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         }
       }
 
-      // 6. Geofences / gpsfences persistence
-      if (sanitizedBranches.length > 0) {
+      // 6. Geofences / gpsfences persistence (Admin only)
+      if (caller.isAdmin && sanitizedBranches.length > 0) {
         try {
           const geofencesToUpsert = sanitizedBranches.map((b: any) => {
             let cLat = 44.6855;
@@ -4167,10 +4255,11 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         }
       } catch (e) {}
 
+      const existingMemState = inMemoryTenantStates[String(tenantId)] || { branches: [], trucks: [], users: [], deliveries: [] };
       inMemoryTenantStates[String(tenantId)] = {
-        branches: uniqueBranches,
-        trucks: survivingTrucks,
-        users: uniqueUsers,
+        branches: caller.isAdmin ? uniqueBranches : existingMemState.branches,
+        trucks: caller.isAdmin ? survivingTrucks : existingMemState.trucks,
+        users: caller.isAdmin ? uniqueUsers : existingMemState.users,
         deliveries: uniqueDeliveries
       };
 
@@ -4192,6 +4281,17 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
       const tidStr = String(tenantId);
       const tblStr = String(table);
       const idStr = String(id);
+
+      const caller = await resolveLogisticsCaller(req, getSupabase(req));
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ error: caller.error || "Authentication required." });
+      }
+      if (["users", "branches", "trucks"].includes(tblStr) && !caller.isAdmin) {
+        return res.status(403).json({ error: `Forbidden: Admin privileges are required to delete ${tblStr} records.` });
+      }
+      if (tblStr === "deliveries" && !caller.isAdmin && !caller.isDispatcher) {
+        return res.status(403).json({ error: "Forbidden: Dispatcher or Admin privileges are required to delete deliveries." });
+      }
 
       // Record delete in deletedTenantRecords in-memory map permanently
       if (!deletedTenantRecords[tidStr]) {
@@ -4279,6 +4379,13 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
       }
 
       const supabase = getSupabase(req);
+      const caller = await resolveLogisticsCaller(req, supabase);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ error: caller.error || "Authentication required." });
+      }
+      if (!caller.isAdmin) {
+        return res.status(403).json({ error: "Forbidden: Admin privileges are required to clear tenant data." });
+      }
       if (!supabase) {
         const tid = String(tenantId);
         const state = inMemoryTenantStates[tid];
@@ -6422,6 +6529,13 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.post(['/api/telematics/update-credentials', '/api/v1/telematics/update-credentials'], async (req, res) => {
     try {
+      const caller = await resolveLogisticsCaller(req, getSupabase(req));
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ success: false, error: caller.error || "Authentication required." });
+      }
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges are required to update telematics credentials." });
+      }
       const { 
         connection_type, 
         api_url, 
@@ -7207,6 +7321,13 @@ async function getFleetId(token: string): Promise<string | null> {
   app.post("/api/tenants", async (req, res) => {
     try {
       const supabase = getSupabase(req, true);
+      const caller = await resolveLogisticsCaller(req, supabase);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ success: false, error: caller.error || "Authentication required." });
+      }
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges are required to manage tenants." });
+      }
       const tenantData = req.body?.tenant || req.body;
       if (!tenantData || !tenantData.id) {
         return res.status(400).json({ success: false, error: "Missing required tenant id field" });
@@ -7295,6 +7416,13 @@ async function getFleetId(token: string): Promise<string | null> {
   app.delete("/api/tenants/:id", async (req, res) => {
     try {
       const supabase = getSupabase(req, true);
+      const caller = await resolveLogisticsCaller(req, supabase);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ success: false, error: caller.error || "Authentication required." });
+      }
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges are required to delete tenants." });
+      }
       const tenantId = req.params.id;
       if (!tenantId) {
         return res.status(400).json({ success: false, error: "Missing tenant ID parameter" });

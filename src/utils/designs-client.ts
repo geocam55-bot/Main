@@ -4,7 +4,7 @@
  */
 
 import { projectId } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 
 const BASE_URL = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
 
@@ -28,7 +28,7 @@ export interface SavedDesignRow {
 }
 
 export async function listDesigns(type: PlannerType): Promise<SavedDesignRow[]> {
-  const headers = await getServerHeaders();
+  const headers = await getEdgeFunctionHeaders();
   const res = await fetch(`${BASE_URL}/designs/${type}`, { headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -48,7 +48,7 @@ export async function saveDesign(type: PlannerType, payload: {
   total_cost?: number;
   materials?: any[];
 }): Promise<SavedDesignRow> {
-  const headers = await getServerHeaders();
+  const headers = await getEdgeFunctionHeaders();
   const res = await fetch(`${BASE_URL}/designs/${type}`, {
     method: 'POST',
     headers,
@@ -63,7 +63,7 @@ export async function saveDesign(type: PlannerType, payload: {
 }
 
 export async function deleteDesign(type: PlannerType, id: string): Promise<void> {
-  const headers = await getServerHeaders();
+  const headers = await getEdgeFunctionHeaders();
   const res = await fetch(`${BASE_URL}/designs/${type}/${id}`, {
     method: 'DELETE',
     headers,
@@ -85,7 +85,7 @@ export interface CreateDealPayload {
 }
 
 export async function createDeal(payload: CreateDealPayload): Promise<any> {
-  const headers = await getServerHeaders();
+  const headers = await getEdgeFunctionHeaders();
   const res = await fetch(`${BASE_URL}/designs/create-deal`, {
     method: 'POST',
     headers,
@@ -113,7 +113,7 @@ export interface CreateQuotePayload {
 }
 
 export async function createQuote(payload: CreateQuotePayload): Promise<any> {
-  const headers = await getServerHeaders();
+  const headers = await getEdgeFunctionHeaders();
   const res = await fetch(`${BASE_URL}/designs/create-quote`, {
     method: 'POST',
     headers,

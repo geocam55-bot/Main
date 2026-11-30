@@ -19,6 +19,16 @@ import { Logo } from './Logo';
 import { FREE_ACCOUNT_BILLING_SUPPORT_EMAIL } from '../config/scoped-email';
 import { setAppSessionToken } from '../utils/server-headers';
 
+const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+
+function normalizeLoginOrgId(orgId?: string | null): string {
+  const trimmed = String(orgId || '').trim();
+  if (!trimmed || trimmed === 'rona_atlantic' || trimmed === 'org_001' || trimmed === 'default-org' || trimmed === 'default_org') {
+    return PRIMARY_ORG_UUID;
+  }
+  return trimmed;
+}
+
 interface LoginProps {
   onLogin: (user: User, token: string, session?: any) => void;
   onBack?: () => void;
@@ -188,14 +198,15 @@ export function Login({ onLogin, onBack }: LoginProps) {
             });
             const authResult = await authResp.json().catch(() => ({}));
             if (authResp.ok && authResult.found && authResult.user && !authResult.error) {
-              const uRole = (authResult.user.role || 'Admin');
+              const uRole = (authResult.user.role || 'standard_user');
+              const normOrgId = normalizeLoginOrgId(authResult.user.tenantId || authResult.user.organization_id);
               const loggedUser: User = {
                 id: authResult.user.id,
                 email: authResult.user.email || email,
                 role: uRole as UserRole,
                 full_name: authResult.user.name || email.split('@')[0],
-                organization_id: authResult.user.tenantId || authResult.user.organization_id || 'rona_atlantic',
-                organizationId: authResult.user.tenantId || authResult.user.organization_id || 'rona_atlantic',
+                organization_id: normOrgId,
+                organizationId: normOrgId,
               };
               if (authResult.session?.access_token && authResult.session?.refresh_token) {
                 try {
@@ -209,6 +220,7 @@ export function Login({ onLogin, onBack }: LoginProps) {
               if (appTok) {
                 setAppSessionToken(appTok);
               }
+              localStorage.setItem('currentOrgId', normOrgId);
               localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
               sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
               sessionStorage.setItem('prospaces_session_active', 'true');

@@ -1,6 +1,7 @@
 import {
   getTenantSupabase,
   normalizeTenantId,
+  resolveLogisticsCaller,
   serializeToPhone,
   serializeToType,
   sanitizeDateForDb,
@@ -32,6 +33,28 @@ export default async function handler(req, res) {
 
   try {
     const supabase = getTenantSupabase(req);
+    const caller = await resolveLogisticsCaller(req, supabase);
+    if (!caller.ok) {
+      return res.status(caller.status || 401).json({
+        success: false,
+        supabaseActive: true,
+        error: caller.error || 'Authentication required.',
+      });
+    }
+    if (!caller.isOpsWorker) {
+      return res.status(403).json({
+        success: false,
+        supabaseActive: true,
+        error: 'Forbidden: Operational or Admin permissions required to save logistics state.',
+      });
+    }
+    if (!caller.isAdmin && deliveries.length === 0 && (branches.length > 0 || trucks.length > 0 || users.length > 0)) {
+      return res.status(403).json({
+        success: false,
+        supabaseActive: true,
+        error: 'Forbidden: Admin privileges are required to modify branches, fleet trucks, or users.',
+      });
+    }
 
     // Deduplicate collections
     const uniqueBranchesMap = new Map();
@@ -211,29 +234,35 @@ export default async function handler(req, res) {
     });
 
     const [branchesRes, trucksRes, usersRes, deliveriesRes] = await Promise.all([
-      upsertRowsResilient(supabase, 'branches', mappedBranches, (b) => ({
-        id: b.id,
-        tenantId: b.tenantId,
-        name: b.name,
-        type: b.type,
-        address: b.address,
-      })),
-      upsertRowsResilient(supabase, 'trucks', serializedTrucks, (t) => ({
-        id: t.id,
-        tenantId: t.tenantId,
-        name: t.name,
-        type: t.type,
-        driver: t.driver,
-        branchId: t.branchId,
-      })),
-      upsertRowsResilient(supabase, 'users', serializedUsers, (u) => ({
-        id: u.id,
-        tenantId: u.tenantId,
-        name: u.name,
-        email: u.email,
-        role: u.role,
-        phone: u.phone,
-      })),
+      caller.isAdmin
+        ? upsertRowsResilient(supabase, 'branches', mappedBranches, (b) => ({
+            id: b.id,
+            tenantId: b.tenantId,
+            name: b.name,
+            type: b.type,
+            address: b.address,
+          }))
+        : Promise.resolve({ error: null }),
+      caller.isAdmin
+        ? upsertRowsResilient(supabase, 'trucks', serializedTrucks, (t) => ({
+            id: t.id,
+            tenantId: t.tenantId,
+            name: t.name,
+            type: t.type,
+            driver: t.driver,
+            branchId: t.branchId,
+          }))
+        : Promise.resolve({ error: null }),
+      caller.isAdmin
+        ? upsertRowsResilient(supabase, 'users', serializedUsers, (u) => ({
+            id: u.id,
+            tenantId: u.tenantId,
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            phone: u.phone,
+          }))
+        : Promise.resolve({ error: null }),
       upsertRowsResilient(supabase, 'deliveries', mappedDeliveries),
     ]);
 
@@ -242,11 +271,27 @@ export default async function handler(req, res) {
       throw new Error(firstError.message || String(firstError));
     }
 
-    // Best-effort KV mirror (kv_store_8405be07 only has key & value columns)
+    // Best-effort KV mirror (preserve admin tables if caller is not Admin)
     try {
+      let existingKv = {};
+      if (!caller.isAdmin) {
+        const { data: kvRow } = await supabase
+          .from('kv_store_8405be07')
+          .select('value')
+          .eq('key', `tenant_state_${tenantId}`)
+          .maybeSingle();
+        if (kvRow?.value && typeof kvRow.value === 'object') {
+          existingKv = kvRow.value;
+        }
+      }
       await supabase.from('kv_store_8405be07').upsert({
         key: `tenant_state_${tenantId}`,
-        value: { deliveries: uniqueDeliveries, trucks: trucksToSave, branches: uniqueBranches, users: uniqueUsers },
+        value: {
+          deliveries: uniqueDeliveries,
+          trucks: caller.isAdmin ? trucksToSave : (existingKv.trucks || []),
+          branches: caller.isAdmin ? uniqueBranches : (existingKv.branches || []),
+          users: caller.isAdmin ? uniqueUsers : (existingKv.users || []),
+        },
       });
     } catch {}
 

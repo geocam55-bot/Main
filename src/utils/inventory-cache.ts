@@ -1,6 +1,6 @@
 import { createClient } from './supabase/client';
 
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import { buildServerFunctionUrl } from './server-function-url';
 
 const supabase = createClient();
@@ -70,7 +70,7 @@ export async function getCachedInventoryItem(id: string): Promise<any | null> {
         (typeof localStorage !== 'undefined' ? localStorage.getItem('currentOrgId') : null) ||
         PRIMARY_ORG_ID;
       const orgsToTry = Array.from(new Set([orgId, PRIMARY_ORG_ID].filter(Boolean)));
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       for (const candidateOrg of orgsToTry) {
         const url = buildServerFunctionUrl(
           `/project-wizard-inventory/${encodeURIComponent(candidateOrg)}?ids=${encodeURIComponent(id)}`

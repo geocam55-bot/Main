@@ -14,7 +14,7 @@ import { Toaster } from './components/ui/sonner';
 import ErrorBoundary, { ErrorBoundaryFallback } from './components/ErrorBoundary';
 import { toast } from 'sonner';
 import { createClient, clearStaleAuthTokens, handleAuthError } from './utils/supabase/client';
-import { clearAppSessionToken, getServerHeaders } from './utils/server-headers';
+import { clearAppSessionToken, getServerHeaders, hasStoredAppSessionToken } from './utils/server-headers';
 import { tenantsAPI } from './utils/api';
 import { canAccessSpace, initializePermissions, getNormalizedRole } from './utils/permissions';
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
@@ -141,6 +141,23 @@ export interface Organization {
 }
 
 const supabase = createClient();
+const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+
+function normalizeOrgId(rawOrgId?: string | null): string {
+  const trimmed = String(rawOrgId || '').trim();
+  if (!trimmed || trimmed === 'rona_atlantic' || trimmed === 'org_001' || trimmed === 'default-org' || trimmed === 'default_org') {
+    return PRIMARY_ORG_UUID;
+  }
+  return trimmed;
+}
+
+function sanitizeCachedUser<T extends { avatar_url?: string }>(u: T): T {
+  if (typeof u.avatar_url === 'string' && u.avatar_url.length > 16384) {
+    const { avatar_url: _omitted, ...rest } = u;
+    return rest as T;
+  }
+  return u;
+}
 
 // Loading fallback for lazy-loaded planner modules
 // (force recompile v2)
@@ -338,7 +355,7 @@ export function AppContent() {
   useEffect(() => {
     try {
       if (user) {
-        localStorage.setItem('prospaces_cached_user', JSON.stringify(user));
+        localStorage.setItem('prospaces_cached_user', JSON.stringify(sanitizeCachedUser(user)));
       } else {
         localStorage.removeItem('prospaces_cached_user');
       }
@@ -469,6 +486,24 @@ export function AppContent() {
     const hydrateServerSessionIfMissing = async () => {
       try {
         const headers = await getServerHeaders();
+        const hasClientSessionHint =
+          hasStoredAppSessionToken() ||
+          Boolean(localStorage.getItem('prospaces_cached_user')) ||
+          Boolean(localStorage.getItem('prospaces_active_user'));
+
+        if (!hasClientSessionHint) {
+          const statusResp = await fetch('/api/auth/session-status', {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+          });
+          if (!statusResp.ok) return;
+          const statusData = await statusResp.json().catch(() => ({}));
+          if (!statusData?.authenticated) {
+            return;
+          }
+        }
+
         const resp = await fetch('/api/auth/session-profile', {
           method: 'GET',
           headers,
@@ -477,10 +512,7 @@ export function AppContent() {
         if (resp.ok) {
           const data = await resp.json().catch(() => ({}));
           if (data?.success && data?.user) {
-            const rawOrgId = data.user.organization_id || data.user.organizationId || '';
-            const normOrgId = (!rawOrgId || rawOrgId === 'rona_atlantic' || rawOrgId === 'org_001' || rawOrgId === 'default-org' || rawOrgId === 'default_org')
-              ? '34638283-7b3d-47e2-bec8-a9e600e28c4a'
-              : rawOrgId;
+            const normOrgId = normalizeOrgId(data.user.organization_id || data.user.organizationId);
             const normRole = getNormalizedRole(data.user.role, data.user.email);
             const hydratedUser: User = {
               id: data.user.id,
@@ -503,8 +535,9 @@ export function AppContent() {
               } catch {}
             }
             localStorage.setItem('currentOrgId', normOrgId);
-            localStorage.setItem('prospaces_cached_user', JSON.stringify(hydratedUser));
-            localStorage.setItem('prospaces_active_user', JSON.stringify({ ...hydratedUser, name: hydratedUser.full_name }));
+            const safeCachedUser = sanitizeCachedUser(hydratedUser);
+            localStorage.setItem('prospaces_cached_user', JSON.stringify(safeCachedUser));
+            localStorage.setItem('prospaces_active_user', JSON.stringify({ ...safeCachedUser, name: safeCachedUser.full_name }));
             await initializePermissions(normRole).catch(() => {});
             setUser(hydratedUser);
             try {
@@ -700,7 +733,7 @@ export function AppContent() {
           role: kvUser?.role || supabaseUser.user_metadata?.role || user?.role || 'admin',
           name: kvUser?.name || supabaseUser.user_metadata?.name || supabaseUser.user_metadata?.full_name || user?.full_name || supabaseUser.email?.split('@')[0],
           avatar_url: kvUser?.avatar_url || supabaseUser.user_metadata?.avatar_url || user?.avatar_url,
-          organization_id: kvUser?.organizationId || supabaseUser.user_metadata?.organization_id || user?.organization_id || 'org_001',
+          organization_id: normalizeOrgId(kvUser?.organizationId || supabaseUser.user_metadata?.organization_id || user?.organization_id),
           manager_id: null,
           needs_password_change: false,
         };
@@ -743,21 +776,20 @@ export function AppContent() {
           setShowChangePassword(true);
         }
 
+        const normProfileOrgId = normalizeOrgId(profile.organization_id);
         // Persist orgId to localStorage BEFORE initializing permissions,
         // so the permissions module can use the real org ID for server lookups.
-        if (profile.organization_id) {
-          localStorage.setItem('currentOrgId', profile.organization_id);
-        }
+        localStorage.setItem('currentOrgId', normProfileOrgId);
 
         // Initialize permissions and fetch organization details concurrently to drastically reduce initial load latency.
         const permissionsPromise = initializePermissions(profile.role);
         
         let orgPromise = Promise.resolve(null);
-        if (profile.organization_id) {
+        if (normProfileOrgId) {
           orgPromise = supabase
             .from('organizations')
             .select('*')
-            .eq('id', profile.organization_id)
+            .eq('id', normProfileOrgId)
             .maybeSingle()
             .then(({ data }) => data)
             .catch(() => null);
@@ -781,9 +813,9 @@ export function AppContent() {
           role: profile.role,
           full_name: profile.name,
           avatar_url: avatarUrl,
-          organization_id: profile.organization_id,
+          organization_id: normProfileOrgId,
           // Add camelCase alias for components
-          organizationId: profile.organization_id,
+          organizationId: normProfileOrgId,
         });
 
         if (org) {
@@ -919,7 +951,7 @@ export function AppContent() {
       name: resolvedName,
       full_name: resolvedName,
       email: normalizedUser.email,
-      role: normalizedUser.role || 'Admin',
+      role: normalizedUser.role || 'standard_user',
       phone: '(902) 555-0199',
       status: 'Active',
       associatedStoreId: 'DC-WINAMILL',
@@ -928,7 +960,8 @@ export function AppContent() {
     };
 
     try {
-      localStorage.setItem('prospaces_cached_user', JSON.stringify(normalizedUser));
+      const safeCachedUser = sanitizeCachedUser(normalizedUser);
+      localStorage.setItem('prospaces_cached_user', JSON.stringify(safeCachedUser));
       localStorage.setItem('prospaces_active_user', JSON.stringify(logisticsUserObj));
       if (!localStorage.getItem('prospaces_active_tenant')) {
         localStorage.setItem('prospaces_active_tenant', JSON.stringify({
@@ -1121,7 +1154,7 @@ export function AppContent() {
                     email: user.email || "george.campbell@ronaatlantic.ca",
                     role: ((user.role === 'SUPER_ADMIN' || user.role === 'Super_Admin' || user.role === 'super_admin' || user.email === 'superadmin@prospaces.com') && !user.email?.toLowerCase().includes('george.campbell'))
                       ? "SUPER_ADMIN"
-                      : ((user.role === 'admin' || user.role === 'Admin' || user.email?.toLowerCase().includes('george.campbell')) ? "Admin" : (user.role || "Admin")),
+                      : ((user.role === 'admin' || user.role === 'Admin' || user.email?.toLowerCase().includes('george.campbell')) ? "Admin" : (user.role || "User")),
                     phone: user.phone || "(902) 555-0199",
                     status: "Active",
                     associatedStoreId: "DC-WINAMILL"

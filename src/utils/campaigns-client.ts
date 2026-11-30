@@ -1,7 +1,7 @@
 import { createClient } from './supabase/client';
 import { ensureUserProfile } from './ensure-profile';
 import { projectId } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import { buildServerFunctionUrl } from './server-function-url';
 
 const PG_COLUMNS = [
@@ -285,7 +285,7 @@ export async function sendCampaignClient(id: string) {
 
     const profile = await ensureUserProfile(session.user.id);
     
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(buildServerFunctionUrl(`/campaigns/${id}/send`), {
       method: 'POST',
       headers,

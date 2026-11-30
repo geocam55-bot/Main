@@ -1,6 +1,7 @@
-import { getTenantSupabase, normalizeTenantId } from '../_lib/tenantHelper.js';
+import { getTenantSupabase, normalizeTenantId, resolveLogisticsCaller } from '../_lib/tenantHelper.js';
 
 const ALLOWED_TABLES = new Set(['users', 'branches', 'trucks', 'deliveries']);
+const ADMIN_ONLY_TABLES = new Set(['users', 'branches', 'trucks']);
 
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json');
@@ -21,6 +22,25 @@ export default async function handler(req, res) {
 
   try {
     const supabase = getTenantSupabase(req);
+    const caller = await resolveLogisticsCaller(req, supabase);
+    if (!caller.ok) {
+      return res.status(caller.status || 401).json({
+        success: false,
+        error: caller.error || 'Authentication required.',
+      });
+    }
+    if (ADMIN_ONLY_TABLES.has(table) && !caller.isAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: `Forbidden: Admin privileges are required to delete ${table} records.`,
+      });
+    }
+    if (table === 'deliveries' && !caller.isAdmin && !caller.isDispatcher) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Dispatcher or Admin privileges are required to delete deliveries.',
+      });
+    }
 
     const { error } = await supabase
       .from(table)

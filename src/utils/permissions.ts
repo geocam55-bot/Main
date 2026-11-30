@@ -1,6 +1,6 @@
 import type { UserRole } from '../App';
 import { projectId } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 
 const SERVER_BASE = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
 const SPACE_PERMISSION_PREFIX = 'space:';
@@ -693,7 +693,7 @@ export async function initializePermissions(role: UserRole) {
     }
 
     // Otherwise, perform the full sequential blocking fetch
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
 
     if (!headers['X-User-Token']) {
       return;
@@ -727,7 +727,7 @@ export async function initializePermissions(role: UserRole) {
           const sb = createSB();
           const { data: { session: refreshed } } = await sb.auth.refreshSession();
           if (refreshed?.access_token) {
-            const retryHeaders = await getServerHeaders();
+            const retryHeaders = await getEdgeFunctionHeaders();
             const retryRes = await fetch(
                `${SERVER_BASE}/permissions?organization_id=${encodeURIComponent(orgId)}`,
               { headers: retryHeaders }
@@ -797,7 +797,7 @@ export async function initializePermissions(role: UserRole) {
  */
 async function _backgroundUpdatePermissions(orgId: string) {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     if (!headers['X-User-Token']) return;
 
     // 1. Fetch from KV API in background

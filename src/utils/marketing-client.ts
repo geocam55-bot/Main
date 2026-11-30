@@ -1,11 +1,11 @@
 import { createClient } from './supabase/client';
 import { projectId } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getEdgeFunctionHeaders } from './server-headers';
 
 const BASE_URL = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
-  return await getServerHeaders();
+  return await getEdgeFunctionHeaders();
 }
 
 export interface Campaign {
@@ -438,7 +438,7 @@ async function refreshAndRetryHeaders(): Promise<Record<string, string> | null> 
     const supabase = createClient();
     const { data: { session: refreshed } } = await supabase.auth.refreshSession();
     if (refreshed?.access_token) {
-      return await getServerHeaders();
+      return await getEdgeFunctionHeaders();
     }
   } catch (err) {
     // Session refresh failed

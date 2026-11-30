@@ -171,10 +171,35 @@ function readStoredAppSessionToken(): string | null {
       }
     }
   } catch {}
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const tok = window.localStorage.getItem(APP_SESSION_STORAGE_KEY);
+      if (typeof tok === 'string' && tok.startsWith('hs1.')) {
+        try {
+          window.sessionStorage?.setItem(APP_SESSION_STORAGE_KEY, tok);
+        } catch {}
+        return tok;
+      }
+    }
+  } catch {}
   return null;
 }
 
 let _inMemoryAppSessionToken: string | null = readStoredAppSessionToken();
+
+export function getAppSessionToken(): string | null {
+  const tok = (_inMemoryAppSessionToken && _inMemoryAppSessionToken.startsWith('hs1.'))
+    ? _inMemoryAppSessionToken
+    : readStoredAppSessionToken();
+  if (tok && !_inMemoryAppSessionToken) {
+    _inMemoryAppSessionToken = tok;
+  }
+  return tok;
+}
+
+export function hasStoredAppSessionToken(): boolean {
+  return Boolean(getAppSessionToken());
+}
 
 export function setAppSessionToken(token: string | null) {
   if (typeof token === 'string' && token.startsWith('hs1.')) {
@@ -182,6 +207,11 @@ export function setAppSessionToken(token: string | null) {
     try {
       if (typeof window !== 'undefined' && window.sessionStorage) {
         window.sessionStorage.setItem(APP_SESSION_STORAGE_KEY, token);
+      }
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(APP_SESSION_STORAGE_KEY, token);
       }
     } catch {}
   } else if (token === null) {
@@ -196,6 +226,29 @@ export function clearAppSessionToken() {
       window.sessionStorage.removeItem(APP_SESSION_STORAGE_KEY);
     }
   } catch {}
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(APP_SESSION_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+/**
+ * Build headers for calling Supabase Edge Functions directly.
+ * Omits X-App-Session and X-Requested-With which trigger CORS preflight failures on Supabase gateway.
+ */
+export async function getEdgeFunctionHeaders(extraHeaders?: Record<string, string>): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Authorization': `Bearer ${publicAnonKey}`,
+    'Content-Type': 'application/json',
+    ...extraHeaders,
+  };
+
+  const userToken = await getUserAccessToken();
+  if (userToken) {
+    headers['X-User-Token'] = userToken;
+  }
+  return headers;
 }
 
 /**

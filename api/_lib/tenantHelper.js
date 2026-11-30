@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { authenticateSecureEnvCaller } from './secureEnvHelper.js';
 
 const FALLBACK_SUPABASE_URL = 'https://usorqldwroecyxucmtuw.supabase.co';
 const FALLBACK_SUPABASE_ANON_KEY =
@@ -71,14 +72,14 @@ export function serializeToPhone(
 ) {
   const basePhone = String(phone || '').trim();
   let res = basePhone;
-  if (password) res += ` ||pw:${password}`;
-  if (status) res += ` ||status:${status}`;
-  if (driverLicenseExpire) res += ` ||licexp:${driverLicenseExpire}`;
-  if (lastActive) res += ` ||lastact:${lastActive}`;
-  if (resetRequest) res += ` ||resetreq:${resetRequest}`;
-  if (avatarUrl) res += ` ||avatar:${avatarUrl}`;
+  if (password) res += ` ||pw:${String(password).trim()}`;
+  if (status) res += ` ||status:${String(status).trim()}`;
+  if (driverLicenseExpire) res += ` ||licexp:${String(driverLicenseExpire).trim()}`;
+  if (lastActive) res += ` ||lastact:${String(lastActive).trim()}`;
+  if (resetRequest) res += ` ||resetreq:${String(resetRequest).trim()}`;
+  if (avatarUrl) res += ` ||avatar:${String(avatarUrl).trim()}`;
   if (roles && Array.isArray(roles) && roles.length > 0) {
-    res += ` ||roles:${roles.join(',')}`;
+    res += ` ||roles:${roles.map((r) => String(r).trim()).filter(Boolean).join(',')}`;
   }
   return res;
 }
@@ -87,9 +88,9 @@ export function deserializeFromPhone(user) {
   if (!user) return user;
   const phone = String(user.phone || '');
   let cleanPhone = phone;
-  let password = user.password || '';
-  let status = user.status || 'Active';
-  let driverLicenseExpire = user.driverLicenseExpire || '';
+  let password = String(user.password || '').trim();
+  let status = String(user.status || 'Active').trim() || 'Active';
+  let driverLicenseExpire = String(user.driverLicenseExpire || '').trim();
   let lastActive = '';
   let resetRequest = '';
   let avatarUrl = '';
@@ -97,32 +98,34 @@ export function deserializeFromPhone(user) {
 
   const pwMatch = phone.match(/\|\|pw:([^|]+)/);
   if (pwMatch) {
-    password = pwMatch[1];
+    const parsedPw = String(pwMatch[1] || '').trim();
+    if (parsedPw) password = parsedPw;
     cleanPhone = cleanPhone.replace(/\|\|pw:[^|]+/, '');
   }
   const statusMatch = phone.match(/\|\|status:([^|]+)/);
   if (statusMatch) {
-    status = statusMatch[1];
+    const parsedStatus = String(statusMatch[1] || '').trim();
+    if (parsedStatus) status = parsedStatus;
     cleanPhone = cleanPhone.replace(/\|\|status:[^|]+/, '');
   }
   const licexpMatch = phone.match(/\|\|licexp:([^|]+)/);
   if (licexpMatch) {
-    driverLicenseExpire = licexpMatch[1];
+    driverLicenseExpire = String(licexpMatch[1] || '').trim();
     cleanPhone = cleanPhone.replace(/\|\|licexp:[^|]+/, '');
   }
   const lastactMatch = phone.match(/\|\|lastact:([^|]+)/);
   if (lastactMatch) {
-    lastActive = lastactMatch[1];
+    lastActive = String(lastactMatch[1] || '').trim();
     cleanPhone = cleanPhone.replace(/\|\|lastact:[^|]+/, '');
   }
   const resetreqMatch = phone.match(/\|\|resetreq:([^|]+)/);
   if (resetreqMatch) {
-    resetRequest = resetreqMatch[1];
+    resetRequest = String(resetreqMatch[1] || '').trim();
     cleanPhone = cleanPhone.replace(/\|\|resetreq:[^|]+/, '');
   }
   const avatarMatch = phone.match(/\|\|avatar:([^|]+)/);
   if (avatarMatch) {
-    avatarUrl = avatarMatch[1];
+    avatarUrl = String(avatarMatch[1] || '').trim();
     cleanPhone = cleanPhone.replace(/\|\|avatar:[^|]+/, '');
   }
   const rolesMatch = phone.match(/\|\|roles:([^|]+)/);
@@ -134,19 +137,33 @@ export function deserializeFromPhone(user) {
     cleanPhone = cleanPhone.replace(/\|\|roles:[^|]+/, '');
   }
 
+  const trimmedColumnRole = String(user.role || '').trim();
   const rawRoles =
     user.roles && Array.isArray(user.roles) && user.roles.length > 0
-      ? user.roles
+      ? user.roles.map((r) => String(r).trim()).filter(Boolean)
       : encodedRoles && encodedRoles.length > 0
         ? encodedRoles
-        : user.role
-          ? [user.role]
+        : trimmedColumnRole
+          ? [trimmedColumnRole]
           : ['User'];
 
   const roles = rawRoles.filter((r) => String(r).toUpperCase() !== 'SUPER_ADMIN');
+  const resolvedRole =
+    trimmedColumnRole && trimmedColumnRole.toUpperCase() !== 'SUPER_ADMIN'
+      ? trimmedColumnRole
+      : roles[0] || 'User';
+
+  const cleanTenantId = user.tenantId
+    ? String(user.tenantId).trim()
+    : user.tenant_id
+      ? String(user.tenant_id).trim()
+      : undefined;
 
   return {
     ...user,
+    ...(cleanTenantId ? { tenantId: cleanTenantId } : {}),
+    name: user.name ? String(user.name).trim() : user.name,
+    email: user.email ? String(user.email).trim() : user.email,
     phone: cleanPhone.trim(),
     password,
     status,
@@ -155,7 +172,93 @@ export function deserializeFromPhone(user) {
     resetRequest,
     avatarUrl,
     roles,
-    role: user.role && user.role !== 'SUPER_ADMIN' ? user.role : roles[0] || 'User',
+    role: resolvedRole,
+  };
+}
+
+export function sortPreferredUserRows(rows) {
+  if (!Array.isArray(rows)) return [];
+  return [...rows]
+    .map((r) => deserializeFromPhone(r))
+    .filter(Boolean)
+    .sort((a, b) => {
+      const aInactive = String(a.status || '').trim().toLowerCase() === 'inactive' ? 1 : 0;
+      const bInactive = String(b.status || '').trim().toLowerCase() === 'inactive' ? 1 : 0;
+      if (aInactive !== bInactive) return aInactive - bInactive;
+
+      const aSys = String(a.tenantId || a.tenant_id || '').trim() === 'system-admin-tenant' ? 1 : 0;
+      const bSys = String(b.tenantId || b.tenant_id || '').trim() === 'system-admin-tenant' ? 1 : 0;
+      if (aSys !== bSys) return aSys - bSys;
+
+      return 0;
+    });
+}
+
+const LOGISTICS_OPS_ROLES = new Set(['dispatcher', 'driver', 'picker']);
+
+export async function resolveLogisticsCaller(req, supabaseClient) {
+  const auth = await authenticateSecureEnvCaller(req);
+  if (auth.status !== 200 || auth.error) {
+    return {
+      ok: false,
+      status: auth.status || 401,
+      error: auth.error || 'Authentication required.',
+    };
+  }
+
+  let effectiveRole = String(auth.userRole || 'standard_user').trim();
+  let normRole = effectiveRole.toLowerCase().replace(/[\s-]+/g, '_');
+  const isSuperAdmin = Boolean(auth.isSuperAdmin);
+  const isAdmin = Boolean(auth.isAdmin);
+  let rolesList = [normRole].filter(Boolean);
+
+  // If authenticated via Supabase JWT (CRM profile standard_user/User), enrich ONLY operational Logistics roles
+  // from the logistics `users` table without ever escalating to Admin/SUPER_ADMIN.
+  if (!isAdmin && (!normRole || normRole === 'standard_user' || normRole === 'user') && auth.userEmail) {
+    const client = supabaseClient || auth.adminClient || auth.dbClient;
+    if (client) {
+      try {
+        const { data: userRows } = await client
+          .from('users')
+          .select('id, email, role, phone, status, "tenantId"')
+          .ilike('email', auth.userEmail)
+          .limit(10);
+        const preferred = sortPreferredUserRows(userRows || []).find(
+          (u) => String(u.status || 'Active').trim().toLowerCase() !== 'inactive'
+        );
+        if (preferred) {
+          const allRowRoles = [preferred.role, ...(Array.isArray(preferred.roles) ? preferred.roles : [])]
+            .map((r) => String(r || '').trim().toLowerCase().replace(/[\s-]+/g, '_'))
+            .filter((r) => LOGISTICS_OPS_ROLES.has(r));
+          if (allRowRoles.length > 0) {
+            rolesList = Array.from(new Set(allRowRoles));
+            normRole = allRowRoles[0];
+            effectiveRole = preferred.role && LOGISTICS_OPS_ROLES.has(preferred.role.toLowerCase())
+              ? preferred.role
+              : normRole;
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const isDispatcher = isAdmin || rolesList.includes('dispatcher');
+  const isDriver = rolesList.includes('driver');
+  const isPicker = rolesList.includes('picker');
+  const isOpsWorker = isAdmin || isDispatcher || isDriver || isPicker;
+
+  return {
+    ok: true,
+    status: 200,
+    ...auth,
+    userRole: effectiveRole,
+    rolesList,
+    isSuperAdmin,
+    isAdmin,
+    isDispatcher,
+    isDriver,
+    isPicker,
+    isOpsWorker,
   };
 }
 

@@ -651,10 +651,12 @@ export default function UsersSetup({
                             {matchedBranch ? matchedBranch.name.replace(' ProSpaces', '') : 'No Store Association'}
                           </span>
                         </div>
-                        <div className="flex items-center space-x-2 text-slate-600">
-                          <Shield className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                          <span>Passcode: <strong className="font-mono bg-amber-50 text-amber-900 px-1.5 py-0.5 rounded text-[10px]">{user.password || 'ProSpaces2026!'}</strong></span>
-                        </div>
+                        {!readOnly && (
+                          <div className="flex items-center space-x-2 text-slate-600">
+                            <Shield className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                            <span>Passcode: <strong className="font-mono bg-amber-50 text-amber-900 px-1.5 py-0.5 rounded text-[10px]">{user.password || 'ProSpaces2026!'}</strong></span>
+                          </div>
+                        )}
                         {user.driverLicenseNumber && (
                           <div className="flex items-center space-x-2">
                             <span className="text-[10px] font-bold text-slate-400 w-3.5 text-center font-mono">L</span>
@@ -670,16 +672,6 @@ export default function UsersSetup({
                             </div>
                           </div>
                         )}
-                        <div className="flex items-center space-x-2">
-                          <Building className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate">
-                            {matchedBranch ? matchedBranch.name.replace(' ProSpaces', '') : 'No Store Association'}
-                          </span>
-                        </div>
-                        <div className="flex items-center space-x-2 text-slate-600">
-                          <Shield className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                          <span>Passcode: <strong className="font-mono bg-amber-50 text-amber-900 px-1.5 py-0.5 rounded text-[10px]">{user.password || 'ProSpaces2026!'}</strong></span>
-                        </div>
                         {user.driverLicenseExpire && (
                           <div className={`flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border mt-2.5 ${
                             (() => {

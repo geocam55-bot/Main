@@ -3,9 +3,29 @@
  */
 
 import { projectId } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getEdgeFunctionHeaders, getServerHeaders } from './server-headers';
 
 const BASE_URL = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
+
+async function fetchApiKeysApi(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    const serverHeaders = await getServerHeaders();
+    const res = await fetch(`/api${path}`, {
+      ...init,
+      headers: { ...serverHeaders, ...(init?.headers as Record<string, string> | undefined) },
+      credentials: 'same-origin',
+    });
+    if (res.status !== 404) {
+      return res;
+    }
+  } catch {}
+
+  const edgeHeaders = await getEdgeFunctionHeaders();
+  return fetch(`${BASE_URL}${path}`, {
+    ...init,
+    headers: { ...edgeHeaders, ...(init?.headers as Record<string, string> | undefined) },
+  });
+}
 
 // ── Types ───────────────────────────────────────────────────────────────
 
@@ -45,8 +65,7 @@ export const API_SCOPES = [
 // ── API calls ───────────────────────────────────────────────────────────
 
 export async function listApiKeys(): Promise<ApiKeyMeta[]> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/api-keys`, { headers });
+  const res = await fetchApiKeysApi('/api-keys');
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Failed to list API keys');
@@ -60,10 +79,8 @@ export async function createApiKey(params: {
   scopes: string[];
   expires_in_days?: number;
 }): Promise<CreateKeyResult> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/api-keys`, {
+  const res = await fetchApiKeysApi('/api-keys', {
     method: 'POST',
-    headers,
     body: JSON.stringify(params),
   });
   if (!res.ok) {
@@ -74,10 +91,8 @@ export async function createApiKey(params: {
 }
 
 export async function revokeApiKey(keyId: string): Promise<void> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/api-keys/${keyId}/revoke`, {
+  const res = await fetchApiKeysApi(`/api-keys/${encodeURIComponent(keyId)}/revoke`, {
     method: 'POST',
-    headers,
     body: JSON.stringify({}),
   });
   if (!res.ok) {
@@ -87,10 +102,8 @@ export async function revokeApiKey(keyId: string): Promise<void> {
 }
 
 export async function deleteApiKey(keyId: string): Promise<void> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/api-keys/${keyId}`, {
+  const res = await fetchApiKeysApi(`/api-keys/${encodeURIComponent(keyId)}`, {
     method: 'DELETE',
-    headers,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));

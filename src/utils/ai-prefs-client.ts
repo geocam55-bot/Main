@@ -1,11 +1,11 @@
 import { projectId } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 
 const SERVER_BASE = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
 
 export async function getAIPrefsClient() {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     if (!headers['X-User-Token']) return null;
     const res = await fetch(`${SERVER_BASE}/ai-preferences`, { headers });
     if (res.ok) {
@@ -33,7 +33,7 @@ export function upsertAIPrefsClient(updates: any) {
     _upsertTimeout = null;
     
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       if (!headers['X-User-Token']) return;
       await fetch(`${SERVER_BASE}/ai-preferences`, {
         method: 'PUT',

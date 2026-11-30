@@ -128,14 +128,12 @@ AND tablename = 'inventory';`;
     setIsCreating(true);
     const toastId = toast.loading('Automatically creating inventory table...');
     try {
+      const { getServerHeaders } = await import('../utils/server-headers');
+      const headers = await getServerHeaders();
       const sql = generateInventorySQL();
-      const { error } = await supabase.rpc('exec_sql', { sql });
-      if (error) {
-        console.warn('RPC exec_sql warning:', error);
-      }
       const res = await fetch('/api/inventory/init-table', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ sql })
       });
       if (!res.ok) {

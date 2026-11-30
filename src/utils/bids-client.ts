@@ -1,14 +1,14 @@
 import { createClient } from './supabase/client';
 import { ensureUserProfile } from './ensure-profile';
 import { projectId, publicAnonKey } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 
 const supabase = createClient();
 
 export async function getAllBidsClient(scope: 'personal' | 'team' = 'personal') {
   // ── Attempt 1: Server-side endpoint (bypasses RLS) ──
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     if (headers['X-User-Token']) {
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/bids?scope=${scope}`,
@@ -177,7 +177,7 @@ export async function getBidsByOpportunityClient(opportunityId: string) {
 export async function createBidClient(data: any) {
   // ── Attempt 1: Server-side endpoint (bypasses RLS, authoritative org ID) ──
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(
       `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/bids`,
       {
@@ -414,7 +414,7 @@ export async function deleteBidClient(id: string) {
 export async function fixBidOrganizationIds() {
   try {
     // Calling server to fix NULL organization IDs
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(
       `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/recover-deals`,
       { method: 'POST', headers }

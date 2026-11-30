@@ -11,7 +11,7 @@
  *   - After consuming, the cache is cleared so subsequent mounts do a fresh fetch.
  */
 
-import { getServerHeaders } from './server-headers';
+import { getEdgeFunctionHeaders } from './server-headers';
 import { projectId } from './supabase/info';
 
 const SERVER = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
@@ -49,7 +49,7 @@ export function preloadEmailAccounts(): void {
 
 async function _doPreload(): Promise<void> {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     if (!headers['X-User-Token']) {
       return;
     }

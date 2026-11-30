@@ -11,7 +11,7 @@ import type { User, UserRole } from './App';
 import type { Session } from '@supabase/supabase-js';
 import { unregisterServiceWorker } from './utils/pwa';
 import { ITLogin } from './components/it-app/ITLogin';
-import { getServerHeaders, clearAppSessionToken } from './utils/server-headers';
+import { getServerHeaders, clearAppSessionToken, hasStoredAppSessionToken } from './utils/server-headers';
 import './index.css';
 
 const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
@@ -22,6 +22,14 @@ function normalizeITOrgId(orgId?: string | null): string {
     return PRIMARY_ORG_UUID;
   }
   return trimmed;
+}
+
+function sanitizeCachedUser<T extends { avatar_url?: string }>(u: T): T {
+  if (typeof u.avatar_url === 'string' && u.avatar_url.length > 16384) {
+    const { avatar_url: _omitted, ...rest } = u;
+    return rest as T;
+  }
+  return u;
 }
 
 function ITApp() {
@@ -55,7 +63,7 @@ function ITApp() {
   useEffect(() => {
     try {
       if (user) {
-        localStorage.setItem('prospaces_cached_user', JSON.stringify(user));
+        localStorage.setItem('prospaces_cached_user', JSON.stringify(sanitizeCachedUser(user)));
       } else {
         localStorage.removeItem('prospaces_cached_user');
       }
@@ -73,6 +81,24 @@ function ITApp() {
     const hydrateFromServerSession = async () => {
       try {
         const headers = await getServerHeaders();
+        const hasClientSessionHint =
+          hasStoredAppSessionToken() ||
+          Boolean(localStorage.getItem('prospaces_cached_user')) ||
+          Boolean(localStorage.getItem('prospaces_active_user'));
+
+        if (!hasClientSessionHint) {
+          const statusResp = await fetch('/api/auth/session-status', {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+          });
+          if (!statusResp.ok) return;
+          const statusData = await statusResp.json().catch(() => ({}));
+          if (!statusData?.authenticated) {
+            return;
+          }
+        }
+
         const resp = await fetch('/api/auth/session-profile', {
           method: 'GET',
           headers,
@@ -105,8 +131,9 @@ function ITApp() {
               } catch {}
             }
             localStorage.setItem('currentOrgId', normOrgId);
-            localStorage.setItem('prospaces_cached_user', JSON.stringify(hydratedUser));
-            localStorage.setItem('prospaces_active_user', JSON.stringify({ ...hydratedUser, name: hydratedUser.full_name }));
+            const safeCachedUser = sanitizeCachedUser(hydratedUser);
+            localStorage.setItem('prospaces_cached_user', JSON.stringify(safeCachedUser));
+            localStorage.setItem('prospaces_active_user', JSON.stringify({ ...safeCachedUser, name: safeCachedUser.full_name }));
             await initializePermissions(normRole);
             setUser(hydratedUser);
             return;

@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { createClient } from './supabase/client';
 import { projectId, publicAnonKey } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import type { CustomExportTemplate } from './export-engine';
 
 const supabase = createClient();
@@ -219,6 +219,7 @@ export async function getOrganizationSettingsClient(organizationId: string): Pro
 
   // Try Express server endpoint first (supports JWT, X-App-Session, and HttpOnly cookie; bypasses RLS)
   let headers: Record<string, string> = {};
+  let serverError: string | null = null;
   try {
     headers = await getServerHeaders();
     const res = await fetch(
@@ -229,24 +230,26 @@ export async function getOrganizationSettingsClient(organizationId: string): Pro
       const json = await res.json();
       return mergeWithLocalFallback(json.settings || null);
     }
-  } catch (err) {
-    // Server endpoint failed, falling back
+    const errBody = await res.json().catch(() => ({}));
+    serverError = errBody?.error || `Server returned ${res.status}`;
+  } catch (err: any) {
+    serverError = err?.message || 'Failed to connect to settings endpoint';
   }
 
-  // Secondary fallback: Edge Function when user holds a Supabase JWT
-  if (headers['X-User-Token'] && projectId) {
-    try {
+  try {
+    const edgeHeaders = await getEdgeFunctionHeaders();
+    if (edgeHeaders['X-User-Token'] && projectId) {
       const edgeRes = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/settings/organization?organization_id=${encodeURIComponent(normOrgId)}`,
-        { headers }
+        { headers: edgeHeaders }
       );
       if (edgeRes.ok) {
         const edgeJson = await edgeRes.json();
         return mergeWithLocalFallback(edgeJson.settings || null);
       }
-    } catch {
-      // Fall through to direct Supabase
     }
+  } catch {
+    // Fall through to direct Supabase
   }
 
   // Fallback: direct Supabase query
@@ -258,12 +261,16 @@ export async function getOrganizationSettingsClient(organizationId: string): Pro
       .maybeSingle();
 
     if (error && !data) {
-      return mergeWithLocalFallback(null);
+      throw new Error(serverError || error.message || 'Permission denied reading organization settings');
+    }
+
+    if (!data && serverError) {
+      throw new Error(serverError);
     }
 
     return mergeWithLocalFallback(data || null);
   } catch (error) {
-    return mergeWithLocalFallback(null);
+    throw error;
   }
 }
 

@@ -3,7 +3,7 @@ import { createClient } from './supabase/client';
 import { ensureUserProfile } from './ensure-profile';
 import { getPriceTierLabel, getActivePriceLevels } from '../lib/global-settings';
 import { projectId, publicAnonKey } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import { getNormalizedRole } from './permissions';
 
 // ── Cached column detection ────────────────────────────────────────────
@@ -403,7 +403,7 @@ export async function getAllContactsClient(filterByAccountOwner?: string, scope:
       }
     }
     
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
 
     // Skip server call if no user token — it will 401 anyway
     if (!headers['X-User-Token']) {
@@ -431,7 +431,7 @@ export async function getAllContactsClient(filterByAccountOwner?: string, scope:
           const { data: { session: refreshed }, error: refreshError } = await sb.auth.refreshSession();
           if (!refreshError && refreshed?.access_token) {
             // Session refreshed, retrying request
-            const retryHeaders = await getServerHeaders();
+            const retryHeaders = await getEdgeFunctionHeaders();
             const retryResponse = await fetch(
               `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/contacts?scope=${scope}`,
               { method: 'GET', headers: retryHeaders, cache: 'no-store' }
@@ -640,7 +640,7 @@ export async function createContactClient(contactData: any) {
 
     // Try server endpoint first (bypasses RLS, uses profile org_id)
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       // Creating contact via server endpoint
       
       const response = await fetch(
@@ -998,7 +998,7 @@ export async function upsertContactByLegacyNumberClient(contactData: any, preloa
 
 export async function updateContactClient(id: string, contactData: any) {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const dbData = transformToDbFormat(contactData);
 
     const response = await fetch(
@@ -1026,7 +1026,7 @@ export async function updateContactClient(id: string, contactData: any) {
 
 export async function deleteContactClient(id: string) {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
 
     const response = await fetch(
       `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/contacts/${id}`,

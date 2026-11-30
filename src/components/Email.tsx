@@ -3,7 +3,7 @@ import { emailAPI } from '../utils/api';
 import { toast } from 'sonner@2.0.3';
 import { createClient } from '../utils/supabase/client';
 import { projectId, publicAnonKey } from '../utils/supabase/info.tsx';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 import {
   Mail,
   Send,
@@ -353,7 +353,7 @@ export function Email({ user }: EmailProps) {
 
   const loadAccountsFromSupabase = async () => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       if (!headers['X-User-Token']) {
         setIsLoading(false);
         return;
@@ -476,7 +476,7 @@ export function Email({ user }: EmailProps) {
         accountData.smtp_username = account.smtpConfig.username;
         accountData.smtp_password = account.smtpConfig.password;
       }
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/email-accounts`,
         { method: 'POST', headers, body: JSON.stringify(accountData) }
@@ -529,7 +529,7 @@ export function Email({ user }: EmailProps) {
 
   const deleteAccountFromSupabase = async (accountId: string): Promise<boolean> => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/email-accounts/${accountId}`,
         { method: 'DELETE', headers }
@@ -736,7 +736,7 @@ export function Email({ user }: EmailProps) {
       if (currentAccount.provider === 'outlook' || currentAccount.provider === 'gmail') {
         
         try {
-          const sendHeaders = await getServerHeaders();
+          const sendHeaders = await getEdgeFunctionHeaders();
           const sendRes = await fetch(
             `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/email-send`,
             {
@@ -1183,7 +1183,7 @@ export function Email({ user }: EmailProps) {
 
       // Use consolidated server sync endpoint (handles Outlook + Gmail)
 
-      const syncHeaders = await getServerHeaders();
+      const syncHeaders = await getEdgeFunctionHeaders();
       const syncRes = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/email-sync`,
         {

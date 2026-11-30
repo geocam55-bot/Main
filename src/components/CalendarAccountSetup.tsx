@@ -8,7 +8,7 @@ import { Calendar, CheckCircle, XCircle, Loader2, AlertCircle, Trash2, RefreshCw
 import { createClient } from '../utils/supabase/client';
 import { toast } from 'sonner@2.0.3';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
-import { getServerHeaders } from '../utils/server-headers';
+import { getEdgeFunctionHeaders } from '../utils/server-headers';
 
 interface CalendarAccount {
   id: string;
@@ -252,7 +252,7 @@ export function CalendarAccountSetup({ isOpen, onClose, onAccountAdded, editingA
 
       const checkOAuthPoll = async (): Promise<boolean> => {
         try {
-          const srvHeaders = await getServerHeaders();
+          const srvHeaders = await getEdgeFunctionHeaders();
           const pollRes = await fetch(
             `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/oauth-poll/${pollId}`,
             { headers: srvHeaders }
@@ -368,7 +368,7 @@ export function CalendarAccountSetup({ isOpen, onClose, onAccountAdded, editingA
     const checkPollEndpoint = async (): Promise<boolean> => {
       if (!currentPollId) return false;
       try {
-        const srvHeaders = await getServerHeaders();
+        const srvHeaders = await getEdgeFunctionHeaders();
         const pollRes = await fetch(
           `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/oauth-poll/${currentPollId}`,
           { headers: srvHeaders }
@@ -430,7 +430,7 @@ export function CalendarAccountSetup({ isOpen, onClose, onAccountAdded, editingA
 
     setIsDeleting(accountId);
     try {
-      const delHeaders = await getServerHeaders();
+      const delHeaders = await getEdgeFunctionHeaders();
       const delRes = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/email-accounts/${accountId}`,
         { method: 'DELETE', headers: delHeaders }

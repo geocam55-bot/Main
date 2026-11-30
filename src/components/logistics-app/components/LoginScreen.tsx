@@ -174,7 +174,7 @@ export default function LoginScreen({ onLoginSuccess, tenantsList, onBackToLandi
       let result: any = null;
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
         const response = await customFetch('/api/auth/login', {
           method: 'POST',
           headers: {
@@ -186,11 +186,12 @@ export default function LoginScreen({ onLoginSuccess, tenantsList, onBackToLandi
           signal: controller.signal
         });
         clearTimeout(timeoutId);
-        if (response.ok) {
-          const contentType = response.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            result = await response.json();
-          }
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          result = await response.json().catch(() => null);
+        }
+        if (!response.ok && result && !result.error) {
+          result.error = 'Invalid email address or password.';
         }
       } catch (fetchErr: any) {
         console.debug("Authentication fetch notice:", fetchErr);
@@ -239,8 +240,10 @@ export default function LoginScreen({ onLoginSuccess, tenantsList, onBackToLandi
       try {
         const response = await customFetch('/api/auth/register', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
           },
           body: JSON.stringify({
             name: customName.trim(),

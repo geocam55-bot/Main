@@ -32,7 +32,7 @@ import { getAllTasksClient, createTaskClient, updateTaskClient, deleteTaskClient
 import { getAllNotesClient, createNoteClient, deleteNoteClient, getNotesByContactClient } from './notes-client';
 import { getUserPreferencesClient, upsertUserPreferencesClient, getOrganizationSettingsClient, upsertOrganizationSettingsClient, updateOrganizationNameClient, updateUserProfileClient, getOrgMode, setOrgMode } from './settings-client';
 import { getJourneys, createJourney, updateJourney, deleteJourney, getLandingPages, createLandingPage, updateLandingPage, deleteLandingPage, getLeadScores, updateLeadScore, getScoringRules, createScoringRule, updateScoringRule, deleteScoringRule, getLeadScoreStats } from './marketing-client';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import { getSupabaseUrl } from './supabase/client';
 
 const supabase = createClient();
@@ -221,7 +221,7 @@ export const tenantsAPI = {
     let orgStats: Record<string, { userCount: number; contactsCount: number }> = {};
     if (orgs.length > 0) {
       try {
-        const hdrs = await getServerHeaders();
+        const hdrs = await getEdgeFunctionHeaders();
         const orgIdList = orgs.map(o => o.id).join(',');
         const statsResp = await fetch(`${BASE}/org-stats?org_ids=${encodeURIComponent(orgIdList)}`, { headers: hdrs });
         if (statsResp.ok) {
@@ -257,7 +257,7 @@ export const tenantsAPI = {
       // Fetch extra org details from KV (domain, plan, billing_email, phone, address, notes, features)
       let kvDetails: any = {};
       try {
-        const hdrs = await getServerHeaders();
+        const hdrs = await getEdgeFunctionHeaders();
         const resp = await fetch(`${BASE}/settings/org-details/${org.id}`, { headers: hdrs });
         if (resp.ok) {
           const json = await resp.json();
@@ -270,7 +270,7 @@ export const tenantsAPI = {
       // Fetch subscription to get authoritative plan
       let subPlan: string | null = null;
       try {
-        const hdrs = await getServerHeaders();
+        const hdrs = await getEdgeFunctionHeaders();
         const subResp = await fetch(`${BASE}/subscriptions/current?org_override=${org.id}`, { headers: hdrs });
         if (subResp.ok) {
           const subJson = await subResp.json();
@@ -364,7 +364,7 @@ export const tenantsAPI = {
     return { tenant: data };
   },
   create: async (data: any) => {
-    const hdrs = await getServerHeaders();
+    const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/tenants`, {
       method: 'POST',
       headers: hdrs,
@@ -378,7 +378,7 @@ export const tenantsAPI = {
     return result;
   },
   update: async (id: string, data: any) => {
-    const hdrs = await getServerHeaders();
+    const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/tenants/${id}`, {
       method: 'PUT',
       headers: hdrs,
@@ -392,7 +392,7 @@ export const tenantsAPI = {
     return result;
   },
   updateFeatures: async (id: string, features: Record<string, any>) => {
-    const hdrs = await getServerHeaders();
+    const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/tenants/${id}/features`, {
       method: 'PATCH',
       headers: hdrs,
@@ -405,7 +405,7 @@ export const tenantsAPI = {
     return await resp.json();
   },
   delete: async (id: string) => {
-    const hdrs = await getServerHeaders();
+    const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/tenants/${id}`, {
       method: 'DELETE',
       headers: hdrs,
@@ -422,7 +422,7 @@ export const tenantsAPI = {
 // Subscription Agreement APIs - use KV store
 export const subscriptionAgreementAPI = {
   get: async (organizationId: string) => {
-    const hdrs = await getServerHeaders();
+    const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/kv/get/subscription_agreement_${organizationId}`, {
       headers: hdrs,
     });
@@ -442,7 +442,7 @@ export const subscriptionAgreementAPI = {
     return { agreement: parsedAgreement || null };
   },
   save: async (organizationId: string, agreementData: any) => {
-    const hdrs = await getServerHeaders();
+    const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/kv/set`, {
       method: 'POST',
       headers: hdrs,
@@ -477,7 +477,7 @@ export const emailAPI = {
   // Email accounts - via server endpoint to bypass RLS
   getAccounts: async () => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(
         `${BASE}/email-accounts`,
         { headers }
@@ -492,7 +492,7 @@ export const emailAPI = {
     }
   },
   addAccount: async (accountData: any) => {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const res = await fetch(
       `${BASE}/email-accounts`,
       { method: 'POST', headers, body: JSON.stringify(accountData) }
@@ -502,7 +502,7 @@ export const emailAPI = {
     return { account: json.account || json };
   },
   deleteAccount: async (id: string) => {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const res = await fetch(
       `${BASE}/email-accounts/${id}`,
       { method: 'DELETE', headers }
@@ -512,7 +512,7 @@ export const emailAPI = {
   },
   syncAccount: async (id: string) => {
     try {
-      const headers = await getServerHeaders();
+      const headers = await getEdgeFunctionHeaders();
       const res = await fetch(
         `${BASE}/email-sync`,
         { method: 'POST', headers, body: JSON.stringify({ accountId: id, limit: 50 }) }

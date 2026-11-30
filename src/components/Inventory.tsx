@@ -125,9 +125,16 @@ async function fetchDiagnosticEndpoint(
 
   if (hasRealJwt) {
     try {
+      const edgeHeaders: Record<string, string> = {
+        'Content-Type': headers['Content-Type'] || 'application/json',
+        'X-User-Token': token!,
+      };
+      if (headers['Authorization']) {
+        edgeHeaders['Authorization'] = headers['Authorization'];
+      }
       const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/inventory-diagnostic/${endpoint}`, {
         method: 'POST',
-        headers,
+        headers: edgeHeaders,
         body,
       });
       if (res.ok || (res.status !== 401 && res.status !== 403 && res.status !== 404)) {
@@ -138,16 +145,10 @@ async function fetchDiagnosticEndpoint(
     }
   }
 
-  const localHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (headers['X-User-Token']) {
-    localHeaders['X-User-Token'] = headers['X-User-Token'];
-  }
-
   return fetch(`/api/inventory-diagnostic/${endpoint}`, {
     method: 'POST',
-    headers: localHeaders,
+    headers,
+    credentials: 'same-origin',
     body,
   });
 }

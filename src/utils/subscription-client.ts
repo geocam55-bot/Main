@@ -4,9 +4,29 @@
  */
 
 import { projectId } from './supabase/info';
-import { getServerHeaders, getUserAccessToken } from './server-headers';
+import { getEdgeFunctionHeaders, getServerHeaders } from './server-headers';
 
 const BASE_URL = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07`;
+
+async function fetchSubscriptionApi(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    const serverHeaders = await getServerHeaders();
+    const res = await fetch(`/api${path}`, {
+      ...init,
+      headers: { ...serverHeaders, ...(init?.headers as Record<string, string> | undefined) },
+      credentials: 'same-origin',
+    });
+    if (res.status !== 404) {
+      return res;
+    }
+  } catch {}
+
+  const edgeHeaders = await getEdgeFunctionHeaders();
+  return fetch(`${BASE_URL}${path}`, {
+    ...init,
+    headers: { ...edgeHeaders, ...(init?.headers as Record<string, string> | undefined) },
+  });
+}
 
 // ── Types ───────────────────────────────────────────────────────────────
 
@@ -103,8 +123,7 @@ export interface BillingPlanConfig {
 }
 
 export async function getPlanConfig(): Promise<BillingPlanConfig> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/plan-config`, { headers });
+  const res = await fetchSubscriptionApi('/subscriptions/plan-config');
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Failed to fetch plan configuration');
@@ -114,10 +133,8 @@ export async function getPlanConfig(): Promise<BillingPlanConfig> {
 }
 
 export async function savePlanConfig(config: BillingPlanConfig): Promise<BillingPlanConfig> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/plan-config`, {
+  const res = await fetchSubscriptionApi('/subscriptions/plan-config', {
     method: 'PUT',
-    headers,
     body: JSON.stringify(config),
   });
   if (!res.ok) {
@@ -131,19 +148,14 @@ export async function savePlanConfig(config: BillingPlanConfig): Promise<Billing
 // ── API calls ───────────────────────────────────────────────────────────
 
 export async function getPlans(): Promise<Record<string, Plan>> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/plans`, { headers });
+  const res = await fetchSubscriptionApi('/subscriptions/plans');
   if (!res.ok) throw new Error('Failed to fetch plans');
   const data = await res.json();
   return data.plans;
 }
 
 export async function getCurrentSubscription(): Promise<Subscription | null> {
-  const headers = await getServerHeaders();
-  if (!headers['X-User-Token']) {
-    return null;
-  }
-  const res = await fetch(`${BASE_URL}/subscriptions/current`, { headers });
+  const res = await fetchSubscriptionApi('/subscriptions/current');
   if (res.status === 401) {
     return null;
   }
@@ -160,10 +172,8 @@ export async function createSubscription(
   targetUserId?: string,
   targetOrgId?: string,
 ): Promise<Subscription> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/create`, {
+  const res = await fetchSubscriptionApi('/subscriptions/create', {
     method: 'POST',
-    headers,
     body: JSON.stringify({
       plan_id: planId,
       billing_interval: billingInterval,
@@ -187,10 +197,8 @@ export async function updateSubscription(
   targetUserId?: string,
   targetOrgId?: string,
 ): Promise<Subscription> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/update`, {
+  const res = await fetchSubscriptionApi('/subscriptions/update', {
     method: 'PUT',
-    headers,
     body: JSON.stringify({ plan_id: planId, billing_interval: billingInterval, target_user_id: targetUserId, target_org_id: targetOrgId }),
   });
   if (!res.ok) {
@@ -202,10 +210,8 @@ export async function updateSubscription(
 }
 
 export async function cancelSubscription(immediate = false): Promise<Subscription> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/cancel`, {
+  const res = await fetchSubscriptionApi('/subscriptions/cancel', {
     method: 'POST',
-    headers,
     body: JSON.stringify({ immediate }),
   });
   if (!res.ok) {
@@ -217,10 +223,8 @@ export async function cancelSubscription(immediate = false): Promise<Subscriptio
 }
 
 export async function reactivateSubscription(): Promise<Subscription> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/reactivate`, {
+  const res = await fetchSubscriptionApi('/subscriptions/reactivate', {
     method: 'POST',
-    headers,
     body: JSON.stringify({}),
   });
   if (!res.ok) {
@@ -237,8 +241,7 @@ export async function getBillingHistory(): Promise<BillingEvent[]> {
 }
 
 export async function getBillingHistorySummary(): Promise<BillingHistoryResponse> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/billing-history`, { headers });
+  const res = await fetchSubscriptionApi('/subscriptions/billing-history');
   if (!res.ok) throw new Error('Failed to fetch billing history');
   const data = await res.json();
   return {
@@ -249,10 +252,8 @@ export async function getBillingHistorySummary(): Promise<BillingHistoryResponse
 }
 
 export async function sendBillingTestEmail(toEmail: string): Promise<{ sender?: string; message?: string }> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/send-test-email`, {
+  const res = await fetchSubscriptionApi('/subscriptions/send-test-email', {
     method: 'POST',
-    headers,
     body: JSON.stringify({
       to: toEmail,
     }),
@@ -271,18 +272,15 @@ export async function sendBillingTestEmail(toEmail: string): Promise<{ sender?: 
 }
 
 export async function getPaymentMethod(): Promise<PaymentMethod | null> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/payment-method`, { headers });
+  const res = await fetchSubscriptionApi('/subscriptions/payment-method');
   if (!res.ok) throw new Error('Failed to fetch payment method');
   const data = await res.json();
   return data.payment_method;
 }
 
 export async function updatePaymentMethod(pm: Partial<PaymentMethod>): Promise<PaymentMethod> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/payment-method`, {
+  const res = await fetchSubscriptionApi('/subscriptions/payment-method', {
     method: 'PUT',
-    headers,
     body: JSON.stringify(pm),
   });
   if (!res.ok) {
@@ -294,10 +292,8 @@ export async function updatePaymentMethod(pm: Partial<PaymentMethod>): Promise<P
 }
 
 export async function simulatePayment(): Promise<{ event: BillingEvent; subscription: Subscription }> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/simulate-payment`, {
+  const res = await fetchSubscriptionApi('/subscriptions/simulate-payment', {
     method: 'POST',
-    headers,
     body: JSON.stringify({}),
   });
   if (!res.ok) {
@@ -311,11 +307,10 @@ export async function simulatePayment(): Promise<{ event: BillingEvent; subscrip
  * Fetch all user subscriptions within the organization (admin only).
  */
 export async function getOrgSubscriptions(orgOverride?: string): Promise<(Subscription & { user_email?: string; user_name?: string; user_role?: string })[]> {
-  const headers = await getServerHeaders();
-  const url = orgOverride
-    ? `${BASE_URL}/subscriptions/org-subscriptions?org_override=${encodeURIComponent(orgOverride)}`
-    : `${BASE_URL}/subscriptions/org-subscriptions`;
-  const res = await fetch(url, { headers });
+  const path = orgOverride
+    ? `/subscriptions/org-subscriptions?org_override=${encodeURIComponent(orgOverride)}`
+    : '/subscriptions/org-subscriptions';
+  const res = await fetchSubscriptionApi(path);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Failed to fetch org subscriptions');
@@ -367,10 +362,8 @@ export async function signupFree(data: {
  * Upgrade from trial to a paid plan
  */
 export async function upgradeFromTrial(planId: string, paymentMethodId?: string): Promise<{ success: boolean; subscription: Subscription }> {
-  const headers = await getServerHeaders();
-  const res = await fetch(`${BASE_URL}/subscriptions/upgrade-from-trial`, {
+  const res = await fetchSubscriptionApi('/subscriptions/upgrade-from-trial', {
     method: 'POST',
-    headers,
     body: JSON.stringify({
       planId,
       paymentMethodId,

@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { createClient } from './supabase/client';
 import { projectId, publicAnonKey } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 
 const supabase = createClient();
 
@@ -65,7 +65,7 @@ async function fetchProfilesFromServer(accessToken: string): Promise<any[] | nul
   try {
     const serverUrl = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/profiles`;
 
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(serverUrl, {
       method: 'GET',
       headers,
@@ -95,7 +95,7 @@ async function ensureCurrentUserProfile(accessToken: string): Promise<void> {
   try {
     const serverUrl = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/profiles/ensure`;
 
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(serverUrl, {
       method: 'GET',
       headers,
@@ -326,7 +326,7 @@ export async function inviteUserClient(data: { email: string; name: string; role
     // Call the server endpoint to create a real Supabase Auth account
     const serverUrl = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/create-user`;
 
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(serverUrl, {
       method: 'POST',
       headers,
@@ -449,7 +449,7 @@ export async function updateUserClient(
     };
 
     const serverUrl = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/users/${targetId}`;
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     let response: Response | undefined;
     let serverResult: any = {};
     let serverError = '';
@@ -636,7 +636,7 @@ export async function deleteUserClient(id: string, email?: string) {
 
     // Try server Edge Function first (handles both Auth user removal and profile cleanup)
     const serverUrl = `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/users/${targetId}`;
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     let response: Response | undefined;
     let serverResult: any = {};
     let serverError = '';

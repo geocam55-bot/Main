@@ -2,7 +2,7 @@
 import { createClient } from './supabase/client';
 import { ensureUserProfile } from './ensure-profile';
 import { projectId, publicAnonKey } from './supabase/info';
-import { getServerHeaders } from './server-headers';
+import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 
 const supabase = createClient();
 
@@ -68,7 +68,7 @@ function sanitizeQuotePayload(data: any) {
 
 export async function getQuoteTrackingStatusClient() {
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/quotes/tracking-status`, {
       headers,
     });
@@ -94,7 +94,7 @@ export async function getQuoteTrackingStatusClient() {
 export async function getAllQuotesClient(scope: 'personal' | 'team' = 'personal') {
   // ── Attempt 1: Server-side endpoint (bypasses RLS) ──
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     if (headers['X-User-Token']) {
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/quotes?scope=${scope}`,
@@ -290,7 +290,7 @@ export async function getQuotesByOpportunityClient(opportunityId: string) {
 export async function createQuoteClient(data: any) {
   // ── Attempt 1: Server-side endpoint (bypasses RLS, authoritative org ID) ──
   try {
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(
       `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/quotes`,
       {
@@ -428,7 +428,7 @@ export async function deleteQuoteClient(id: string) {
 export async function fixQuoteOrganizationIds() {
   try {
     // Calling server to fix NULL organization IDs
-    const headers = await getServerHeaders();
+    const headers = await getEdgeFunctionHeaders();
     const response = await fetch(
       `https://${projectId}.supabase.co/functions/v1/make-server-8405be07/recover-deals`,
       { method: 'POST', headers }
