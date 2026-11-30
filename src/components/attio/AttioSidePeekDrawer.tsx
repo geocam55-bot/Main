@@ -23,15 +23,24 @@ import {
   ShieldCheck,
   Sparkles,
   ArrowRight,
-  MessageSquare
+  MessageSquare,
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { toast } from 'sonner';
-import { contactsAPI, bidsAPI, notesAPI } from '../../utils/api';
+import { contactsAPI, bidsAPI, notesAPI, appointmentsAPI } from '../../utils/api';
+import {
+  askCustomerAssistant,
+  runEmailWriter,
+  type CustomerAssistantResponse,
+} from '../../utils/ai-client';
+import { AICustomerSummaryCard } from '../crm/AICustomerSummaryCard';
 
 interface AttioSidePeekDrawerProps {
   contact: any | null;
   isOpen: boolean;
+  initialTab?: 'attributes' | 'timeline' | 'deals' | 'ai';
   onClose: () => void;
   onOpenFullDetail?: (contact: any) => void;
   onUpdateContact?: (updated: any) => void;
@@ -41,12 +50,13 @@ interface AttioSidePeekDrawerProps {
 export function AttioSidePeekDrawer({
   contact,
   isOpen,
+  initialTab = 'attributes',
   onClose,
   onOpenFullDetail,
   onUpdateContact,
   user
 }: AttioSidePeekDrawerProps) {
-  const [activeTab, setActiveTab] = useState<'attributes' | 'timeline' | 'deals'>('attributes');
+  const [activeTab, setActiveTab] = useState<'attributes' | 'timeline' | 'deals' | 'ai'>('attributes');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [status, setStatus] = useState<string>(contact?.status || 'Prospect');
   const [notes, setNotes] = useState<any[]>([]);
@@ -56,12 +66,25 @@ export function AttioSidePeekDrawer({
   const [isLoadingDeals, setIsLoadingDeals] = useState(false);
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [contactNotes, setContactNotes] = useState('');
+  const [aiResult, setAiResult] = useState<CustomerAssistantResponse | null>(null);
+  const [isLoadingAI, setIsLoadingAI] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiQuestion, setAiQuestion] = useState('');
+  const [draftedEmail, setDraftedEmail] = useState<{ subject: string; body: string } | null>(null);
+  const [isDraftingEmail, setIsDraftingEmail] = useState(false);
+  const [qbrAction, setQbrAction] = useState<{ title: string; reason: string; date: string; time: string } | null>(null);
+  const [isSavingQBR, setIsSavingQBR] = useState(false);
 
   // Sync internal state when contact changes
   useEffect(() => {
     if (contact) {
+      setActiveTab(initialTab);
       setStatus(contact.status || 'Prospect');
       setContactNotes(contact.notes || '');
+      setAiResult(null);
+      setAiError(null);
+      setDraftedEmail(null);
+      setQbrAction(null);
 
       // Load deals for contact
       setIsLoadingDeals(true);
@@ -83,7 +106,15 @@ export function AttioSidePeekDrawer({
         .catch(() => {})
         .finally(() => setIsLoadingDeals(false));
     }
-  }, [contact]);
+  }, [contact, initialTab]);
+
+  // Auto-load AI summary when opened directly on the AI Summary tab
+  useEffect(() => {
+    if (isOpen && contact && initialTab === 'ai' && !aiResult && !isLoadingAI) {
+      handleRunSidePeekAI('summary');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, contact?.id, initialTab]);
 
   // Handle ESC key to close
   useEffect(() => {
@@ -136,6 +167,104 @@ export function AttioSidePeekDrawer({
       toast.error('Failed to save note');
     } finally {
       setIsAddingNote(false);
+    }
+  };
+
+  const includeCostData = ['admin', 'super_admin', 'director', 'manager'].includes(
+    String(user?.role || '').toLowerCase()
+  );
+
+  const handleRunSidePeekAI = async (mode: 'summary' | 'qa', customQ?: string) => {
+    const q = (customQ ?? aiQuestion).trim();
+    if (mode === 'qa' && !q) {
+      toast.error('Enter a question to ask AI.');
+      return;
+    }
+    setActiveTab('ai');
+    setIsLoadingAI(true);
+    setAiError(null);
+    setDraftedEmail(null);
+    setQbrAction(null);
+    try {
+      const res = await askCustomerAssistant({
+        contactId: contact.id,
+        mode,
+        question: mode === 'qa' ? q : undefined,
+        includeCostData,
+        organizationId: user?.organizationId || user?.organization_id,
+        email: user?.email,
+        recentDeals: deals.slice(0, 10).map((d) => ({
+          title: d.title || d.projectName,
+          status: d.status,
+          amount: Number(d.amount || d.total || 0),
+          date: d.created_at || d.createdAt,
+          notes: d.notes || '',
+        })),
+      });
+      setAiResult(res);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to load AI customer summary.';
+      setAiError(msg);
+      toast.error(msg);
+    } finally {
+      setIsLoadingAI(false);
+    }
+  };
+
+  const handleDraftFollowupFromSidePeek = async (act: { title: string; reason: string; suggestedSubject?: string }) => {
+    setIsDraftingEmail(true);
+    try {
+      const res = await runEmailWriter({
+        mode: 'followup',
+        tone: 'professional',
+        prompt: act.reason || act.title,
+        currentSubject: act.suggestedSubject || `Follow-up: ${contact.company || contact.name}`,
+        recipientName: contact.name,
+        recipientCompany: contact.company,
+        contactId: contact.id,
+      });
+      setDraftedEmail({
+        subject: res.subject || act.suggestedSubject || `Follow-up: ${contact.company || contact.name}`,
+        body: res.body || '',
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to draft follow-up email.');
+    } finally {
+      setIsDraftingEmail(false);
+    }
+  };
+
+  const handleScheduleQBRFromSidePeek = (act: { title: string; reason: string }) => {
+    const defaultDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    setQbrAction({
+      title: `${act.title.replace(/^\s*\d+[\.\)]\s*/, '')} — ${contact.company || contact.name}`,
+      reason: act.reason,
+      date: defaultDate,
+      time: '10:00',
+    });
+  };
+
+  const handleConfirmSidePeekQBR = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qbrAction) return;
+    setIsSavingQBR(true);
+    try {
+      const start = new Date(`${qbrAction.date}T${qbrAction.time || '10:00'}`);
+      const end = new Date(start.getTime() + 60 * 60 * 1000);
+      await appointmentsAPI.create({
+        title: qbrAction.title,
+        description: qbrAction.reason,
+        start_time: start.toISOString(),
+        end_time: end.toISOString(),
+        location: [contact.address, contact.city, contact.province].filter(Boolean).join(', ') || 'Office / Video Call',
+        contact_id: contact.id,
+      });
+      toast.success('Appointment scheduled and linked to contact!');
+      setQbrAction(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to schedule appointment.');
+    } finally {
+      setIsSavingQBR(false);
     }
   };
 
@@ -268,6 +397,16 @@ export function AttioSidePeekDrawer({
               {copiedField === 'Contact Link' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5 text-slate-400" />}
               <span>Copy Link</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => handleRunSidePeekAI('summary')}
+              disabled={isLoadingAI}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-medium shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {isLoadingAI ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              <span>AI Summary</span>
+            </button>
           </div>
         </div>
 
@@ -313,6 +452,24 @@ export function AttioSidePeekDrawer({
                 {deals.length}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('ai');
+              if (!aiResult && !isLoadingAI) {
+                handleRunSidePeekAI('summary');
+              }
+            }}
+            className={`py-3 relative cursor-pointer transition-colors flex items-center gap-1.5 ${
+              activeTab === 'ai'
+                ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>AI Summary</span>
           </button>
         </div>
 
@@ -552,6 +709,171 @@ export function AttioSidePeekDrawer({
                 <div className="py-10 text-center text-slate-400 text-xs bg-slate-50/50 dark:bg-slate-900/50 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                   <DollarSign className="h-8 w-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
                   <p>No active deals or estimates associated with this contact.</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 4. AI SUMMARY TAB */}
+          {activeTab === 'ai' && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={aiQuestion}
+                  onChange={(e) => setAiQuestion(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleRunSidePeekAI('qa');
+                    }
+                  }}
+                  placeholder={`Ask AI about ${contact.company || contact.name}...`}
+                  className="flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleRunSidePeekAI('qa')}
+                  disabled={isLoadingAI}
+                  className="px-3 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition cursor-pointer disabled:opacity-50"
+                >
+                  Ask
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRunSidePeekAI('summary')}
+                  disabled={isLoadingAI}
+                  className="px-2.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                  title="Refresh Summary"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isLoadingAI ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+
+              {isLoadingAI && (
+                <div className="py-12 text-center text-slate-500 text-xs flex flex-col items-center gap-2">
+                  <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+                  <span>Analyzing purchase history, margin profile &amp; recommended actions...</span>
+                </div>
+              )}
+
+              {aiError && !isLoadingAI && (
+                <div className="p-3 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs">
+                  {aiError}
+                </div>
+              )}
+
+              {aiResult && !isLoadingAI && (
+                <AICustomerSummaryCard
+                  result={aiResult}
+                  contact={contact}
+                  includeCostData={includeCostData}
+                  compact
+                  onDraftEmail={handleDraftFollowupFromSidePeek}
+                  onScheduleAction={handleScheduleQBRFromSidePeek}
+                />
+              )}
+
+              {qbrAction && (
+                <form
+                  onSubmit={handleConfirmSidePeekQBR}
+                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Calendar className="h-3.5 w-3.5 text-blue-600" />
+                      Schedule Appointment
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQbrAction(null)}
+                      className="text-xs text-slate-400 hover:text-slate-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={qbrAction.title}
+                    onChange={(e) => setQbrAction({ ...qbrAction, title: e.target.value })}
+                    className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    required
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="date"
+                      value={qbrAction.date}
+                      onChange={(e) => setQbrAction({ ...qbrAction, date: e.target.value })}
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      required
+                    />
+                    <input
+                      type="time"
+                      value={qbrAction.time}
+                      onChange={(e) => setQbrAction({ ...qbrAction, time: e.target.value })}
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      required
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={isSavingQBR}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                    >
+                      {isSavingQBR ? 'Saving...' : 'Confirm Meeting'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {(isDraftingEmail || draftedEmail) && (
+                <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/20 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Mail className="h-3.5 w-3.5 text-blue-600" />
+                      AI Follow-up Email Draft
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftedEmail(null)}
+                      className="text-xs text-slate-400 hover:text-slate-700"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  {isDraftingEmail ? (
+                    <div className="py-4 text-xs text-slate-500 flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                      <span>Drafting personalized email...</span>
+                    </div>
+                  ) : draftedEmail && (
+                    <>
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Subject: {draftedEmail.subject}
+                      </p>
+                      <pre className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap font-sans bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                        {draftedEmail.body}
+                      </pre>
+                      <div className="flex items-center gap-2 justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(`Subject: ${draftedEmail.subject}\n\n${draftedEmail.body}`, 'Email Draft')}
+                          className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                        >
+                          Copy Draft
+                        </button>
+                        {contact.email && (
+                          <a
+                            href={`mailto:${encodeURIComponent(contact.email)}?subject=${encodeURIComponent(draftedEmail.subject)}&body=${encodeURIComponent(draftedEmail.body)}`}
+                            className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+                          >
+                            Open in Mail App
+                          </a>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>

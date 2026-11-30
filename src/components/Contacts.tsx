@@ -96,6 +96,7 @@ export function Contacts({ user }: ContactsProps) {
   const [viewLayout, setViewLayout] = useState<'table' | 'pipeline'>('table');
   const [sidePeekContact, setSidePeekContact] = useState<Contact | null>(null);
   const [isSidePeekOpen, setIsSidePeekOpen] = useState(false);
+  const [sidePeekTab, setSidePeekTab] = useState<'attributes' | 'timeline' | 'deals' | 'ai'>('attributes');
   
   // ⚡ Performance: Pagination state
   const [currentPage, setCurrentPage] = useState(1);
@@ -323,7 +324,8 @@ export function Contacts({ user }: ContactsProps) {
   };
 
   // 🎯 Attio Side Peek Drawer Opener
-  const openSidePeek = (contact: Contact) => {
+  const openSidePeek = (contact: Contact, tab: 'attributes' | 'timeline' | 'deals' | 'ai' = 'attributes') => {
+    setSidePeekTab(tab);
     setSidePeekContact(contact);
     setIsSidePeekOpen(true);
   };
@@ -2177,9 +2179,13 @@ export function Contacts({ user }: ContactsProps) {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="start">
-                              <DropdownMenuItem onClick={() => openSidePeek(contact)}>
+                              <DropdownMenuItem onClick={() => openSidePeek(contact, 'attributes')}>
                                 <Sparkles className="mr-2 h-4 w-4 text-cyan-600" />
                                 Side Peek (Attio View)
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => openSidePeek(contact, 'ai')}>
+                                <Sparkles className="mr-2 h-4 w-4 text-indigo-600" />
+                                AI Customer Summary
                               </DropdownMenuItem>
                               {canChange('contacts', user.role) && (
                                 <>
@@ -2348,6 +2354,7 @@ export function Contacts({ user }: ContactsProps) {
       <AttioSidePeekDrawer
         contact={sidePeekContact}
         isOpen={isSidePeekOpen}
+        initialTab={sidePeekTab}
         onClose={() => setIsSidePeekOpen(false)}
         onOpenFullDetail={(c) => {
           setIsSidePeekOpen(false);

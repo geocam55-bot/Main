@@ -4,7 +4,6 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 const AI_MODEL = 'gemini-4-hydrogen';
 const AI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-const AI_SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
 const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
 
 function normalizeAIOrganizationId(organizationId?: string | null): string | null {
@@ -288,7 +287,7 @@ function extractReadableErrorMessage(raw: string): string {
 
 function isTransientCapacityError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /\b(503|502|504|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again/i.test(msg);
+  return /\b(503|502|504|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again|aborted|timeout|ETIMEDOUT|ECONNRESET/i.test(msg);
 }
 
 function isModelUnavailableError(err: unknown): boolean {
@@ -318,11 +317,10 @@ async function generateGeminiJSONWithRetry(
   config: Record<string, any>,
   requiredNonEmptyField?: string
 ): Promise<Record<string, any>> {
-  const attempts: Array<{ model: string; delayMs: number; dropThinking?: boolean }> = [
-    { model: AI_MODEL, delayMs: 0 },
-    { model: AI_MODEL, delayMs: 650 },
-    { model: AI_FALLBACK_MODEL, delayMs: 400 },
-    { model: AI_SECONDARY_FALLBACK_MODEL, delayMs: 250, dropThinking: true },
+  const attempts: Array<{ model: string; delayMs: number; timeoutMs: number; dropThinking?: boolean }> = [
+    { model: AI_MODEL, delayMs: 0, timeoutMs: 18000 },
+    { model: AI_FALLBACK_MODEL, delayMs: 250, timeoutMs: 15000, dropThinking: true },
+    { model: AI_MODEL, delayMs: 350, timeoutMs: 15000 },
   ];
 
   let lastErr: unknown;
@@ -330,7 +328,10 @@ async function generateGeminiJSONWithRetry(
     if (attempt.delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
     }
-    const effectiveConfig = { ...config };
+    const effectiveConfig: Record<string, any> = {
+      ...config,
+      abortSignal: AbortSignal.timeout(attempt.timeoutMs),
+    };
     if (attempt.dropThinking) {
       delete effectiveConfig.thinkingConfig;
     }
@@ -830,7 +831,7 @@ export function registerAIRoutes(
         .sort((a, b) => b.orderCount - a.orderCount || Math.abs(b.netSpend) - Math.abs(a.netSpend))
         .slice(0, 15);
 
-      const recentInvoices = purchaseRows.slice(0, 25).map((p: any) => ({
+      const recentInvoices = purchaseRows.slice(0, mode === 'summary' ? 5 : 15).map((p: any) => ({
         invoiceNumber: p.invoice_number,
         purchaseDate: p.purchase_date,
         totalAmount: Number(p.total_amount || 0),
@@ -842,26 +843,30 @@ export function registerAIRoutes(
               gpPercent: Number(p.gp_percent || 0),
             }
           : {}),
-        items: (itemsByPurchaseId.get(String(p.id)) || []).slice(0, 10).map((it: any) => ({
-          sku: it.sku || '',
-          itemName: clampText(it.item_name, 80),
-          category: it.category || '',
-          quantity: Number(it.quantity || 0),
-          lineTotal: Number(it.line_total || 0),
-        })),
+        ...(mode === 'qa'
+          ? {
+              items: (itemsByPurchaseId.get(String(p.id)) || []).slice(0, 8).map((it: any) => ({
+                sku: it.sku || '',
+                itemName: clampText(it.item_name, 80),
+                category: it.category || '',
+                quantity: Number(it.quantity || 0),
+                lineTotal: Number(it.line_total || 0),
+              })),
+            }
+          : {}),
       }));
 
-      const snapshotDeals = Array.isArray(req.body?.recentDeals) ? req.body.recentDeals.slice(0, 15) : [];
+      const snapshotDeals = Array.isArray(req.body?.recentDeals) ? req.body.recentDeals.slice(0, 10) : [];
       const allDeals = [
         ...(bidsRes.data || []).map((b: any) => ({ ...b, source: 'bid' })),
         ...(quotesRes.data || []).map((q: any) => ({ ...q, source: 'quote' })),
       ];
-      const dealsForPrompt = (allDeals.length > 0 ? allDeals : snapshotDeals).map((d: any) => ({
+      const dealsForPrompt = (allDeals.length > 0 ? allDeals : snapshotDeals).slice(0, 10).map((d: any) => ({
         title: clampText(d.title, 120),
         status: clampText(d.status, 40),
         amount: Number(d.total ?? d.amount ?? 0),
         date: d.updated_at || d.created_at || d.date || null,
-        notes: clampText(d.notes, 200),
+        notes: clampText(d.notes, 160),
       }));
 
       const customerPayload = {
@@ -874,7 +879,7 @@ export function registerAIRoutes(
         city: contactRow.city,
         province: contactRow.province,
         tags: contactRow.tags || [],
-        accountNotes: clampText(contactRow.notes, 600),
+        accountNotes: clampText(contactRow.notes, 450),
         createdAt: contactRow.created_at,
         updatedAt: contactRow.updated_at,
         salesMetrics: {
@@ -900,28 +905,122 @@ export function registerAIRoutes(
             mostRecentPurchaseDate: purchaseRows[0]?.purchase_date || null,
             earliestIn6MonthsDate: last6MonthsPurchases[last6MonthsPurchases.length - 1]?.purchase_date || null,
           },
-          categoryBreakdown,
-          topPurchasedItems,
+          categoryBreakdown: categoryBreakdown.slice(0, mode === 'summary' ? 8 : 12),
+          topPurchasedItems: topPurchasedItems.slice(0, mode === 'summary' ? 10 : 15),
           recentInvoices,
         },
-        linkedNotes: (notesRes.data || []).map((n: any) => ({
+        linkedNotes: (notesRes.data || []).slice(0, 8).map((n: any) => ({
           title: clampText(n.title, 100),
-          content: clampText(n.content, 300),
+          content: clampText(n.content, 240),
           date: n.created_at,
         })),
-        appointments: (apptsRes.data || []).map((a: any) => ({
+        appointments: (apptsRes.data || []).slice(0, 6).map((a: any) => ({
           title: clampText(a.title, 100),
-          description: clampText(a.description, 200),
+          description: clampText(a.description, 160),
           date: a.start_time,
         })),
         dealsAndQuotes: dealsForPrompt,
       };
 
+      const formatCategoryName = (rawCat: string): string => {
+        const cleaned = String(rawCat || '').trim();
+        if (!cleaned) return 'General';
+        const acronyms = new Set(['HVAC', 'PVC', 'LED', 'OSB', 'MDF', 'PPE', 'tools']);
+        return cleaned
+          .toLowerCase()
+          .split(/(\s+|\/|-)/)
+          .map((part) => {
+            if (!part || /^(\s+|\/|-)$/.test(part)) return part;
+            if (acronyms.has(part.toUpperCase())) return part.toUpperCase();
+            return part.charAt(0).toUpperCase() + part.slice(1);
+          })
+          .join('');
+      };
+
+      const positiveSpendAll = purchaseRows
+        .filter((r: any) => Number(r.total_amount || 0) > 0)
+        .reduce((s, r) => s + Number(r.total_amount || 0), 0);
+      const creditsOrReturnsAll = purchaseRows
+        .filter((r: any) => Number(r.total_amount || 0) < 0)
+        .reduce((s, r) => s + Number(r.total_amount || 0), 0);
+
+      const basisPositiveSpend = positiveSpend6M > 0 ? positiveSpend6M : positiveSpendAll;
+      const basisReturnsAbs = Math.abs(creditsOrReturns6M !== 0 ? creditsOrReturns6M : creditsOrReturnsAll);
+      const returnRatioPct = basisPositiveSpend > 0 ? (basisReturnsAbs / basisPositiveSpend) * 100 : 0;
+      const returnRateLabel =
+        purchaseRows.length === 0
+          ? 'No Invoice History'
+          : returnRatioPct <= 4
+            ? 'Low Return Rate'
+            : returnRatioPct <= 12
+              ? 'Moderate Return Rate'
+              : 'Elevated Return Rate';
+
+      const deliveryLinesCount = sourceItemsForHabits.filter((it: any) =>
+        /deliver|freight|shipping|boom|flatbed|cartage|unload/i.test(
+          `${it.category || ''} ${it.item_name || ''} ${it.sku || ''}`
+        )
+      ).length;
+      const deliveryRelianceLabel =
+        deliveryLinesCount >= 15
+          ? `High Delivery Reliance (${deliveryLinesCount} lines)`
+          : deliveryLinesCount > 0
+            ? `Delivery Usage (${deliveryLinesCount} lines)`
+            : sourceItemsForHabits.length > 0
+              ? `${sourceItemsForHabits.length} line items`
+              : null;
+
+      const meaningfulCategories = categoryBreakdown.filter(
+        (c) => c.category.toUpperCase() !== 'UNCATEGORIZED' && c.netSpend > 0
+      );
+      const effectiveCategories = meaningfulCategories.length > 0 ? meaningfulCategories : categoryBreakdown.filter((c) => c.netSpend > 0);
+      const topCategoryObj = effectiveCategories[0]
+        ? {
+            name: formatCategoryName(effectiveCategories[0].category),
+            spend: Number(effectiveCategories[0].netSpend.toFixed(0)),
+          }
+        : null;
+
+      const sixMoNetSpendVal = sumTotal(last6MonthsPurchases);
+      const ordersPerMonthAvg = Number((last6MonthsPurchases.length / 6).toFixed(1));
+      const ytdSalesVal = contactRow.ytd_sales != null ? Number(contactRow.ytd_sales) : null;
+      const lyrSalesVal = contactRow.lyr_sales != null ? Number(contactRow.lyr_sales) : null;
+      const ytdGpVal = includeCostData && contactRow.ytd_gp_percent != null ? Number(contactRow.ytd_gp_percent) : null;
+      const lyrGpVal = includeCostData && contactRow.lyr_gp_percent != null ? Number(contactRow.lyr_gp_percent) : null;
+
+      const rawStatus = String(contactRow.status || '').trim();
+      const accountBadge =
+        rawStatus.toLowerCase() === 'vip'
+          ? 'VIP Account'
+          : (ytdSalesVal ?? 0) >= 100000
+            ? 'VIP Account'
+            : rawStatus
+              ? /account|lead|prospect|vip/i.test(rawStatus)
+                ? rawStatus
+                : `${rawStatus} Account`
+              : 'Active Account';
+
+      const locationLabel = [contactRow.city, contactRow.province].filter(Boolean).join(', ') || null;
+
       const client = await requireGeminiClient([ctx.clientSb, supabase], ctx.organizationId);
       const prompt =
         mode === 'qa' && question
-          ? `You are the ProSpaces CRM Customer Assistant. Answer the user's question accurately using ONLY the grounded customer record below (including purchaseHistory, invoices, line-item categories, top items, salesMetrics, notes, and deals). Note: negative invoice amounts represent customer returns or credit memos. If something is missing from the record, state clearly that it is not recorded.\n\nUser Question: "${question}"\n\nCustomer Record JSON:\n${JSON.stringify(customerPayload)}`
-          : `You are the ProSpaces CRM Customer Assistant. Summarize this customer's relationship, granular purchase history & buying habits (categories, frequent items, recent invoices, returns vs net spend), interaction history, open quote/deal momentum, and recommend 2-3 concrete next actions grounded ONLY in the customer record below.\n\nCustomer Record JSON:\n${JSON.stringify(customerPayload)}`;
+          ? `You are the ProSpaces CRM Customer Assistant. Answer the user's question accurately using ONLY the grounded customer record below (including purchaseHistory, invoices, line-item categories, top items, salesMetrics, notes, and deals). Note: negative invoice amounts represent customer returns or credit memos. If something is missing from the record, state clearly that it is not recorded. Also provide a brief marginNote (3-5 words max when cost metrics exist), identify any under-penetrated growthOpportunityCategory from secondary categories if applicable, and 2-3 recommended next actions with actionType ("schedule_qbr", "schedule_meeting", "email_followup", "quote_followup", or "call") and concise buttonLabel ("Schedule QBR" or "Draft Follow-up Email").\n\nUser Question: "${question}"\n\nCustomer Record JSON:\n${JSON.stringify(customerPayload)}`
+          : `You are the ProSpaces CRM Customer Assistant. Analyze the grounded customer record below and return:
+1. "answer": A crisp 2-sentence executive summary of the customer's volume, purchasing focus, operational reliance, and relationship health (concise, executive tone, no bullet points).
+2. "relationshipStatus": Short tier/status label (e.g. "VIP Account", "Active Account", "Growth Prospect").
+3. "marginNote": A 3-5 word summary of GP margin performance if cost metrics are present (e.g. "Strong margin expansion", "Stable margin profile"), or sales trend if cost metrics are omitted.
+4. "growthOpportunityCategory": Name of one secondary spend category with the clearest cross-sell upside (or empty string if none).
+5. "keyHighlights": 3 concise factual highlights from purchases, deals, or notes.
+6. "suggestedNextActions": 2-3 concrete, numbered-ready next actions grounded ONLY in the record. For each action provide:
+   - "title": Short action title (no leading numbers)
+   - "actionType": One of "schedule_qbr", "schedule_meeting", "email_followup", "quote_followup", "call"
+   - "buttonLabel": Short CTA button text ("Schedule QBR" for scheduling actions, "Draft Follow-up Email" for outreach/follow-up/cross-sell actions)
+   - "reason": Concise 1-sentence rationale referencing real grounded details
+   - "suggestedSubject": Email/meeting subject line.
+
+Customer Record JSON:
+${JSON.stringify(customerPayload)}`;
 
       const parsed = await generateGeminiJSONWithRetry(
         client,
@@ -934,6 +1033,8 @@ export function registerAIRoutes(
             properties: {
               answer: { type: Type.STRING },
               relationshipStatus: { type: Type.STRING },
+              marginNote: { type: Type.STRING },
+              growthOpportunityCategory: { type: Type.STRING },
               keyHighlights: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
@@ -945,6 +1046,7 @@ export function registerAIRoutes(
                   properties: {
                     title: { type: Type.STRING },
                     actionType: { type: Type.STRING },
+                    buttonLabel: { type: Type.STRING },
                     reason: { type: Type.STRING },
                     suggestedSubject: { type: Type.STRING },
                   },
@@ -958,7 +1060,51 @@ export function registerAIRoutes(
         'answer'
       );
 
-      return res.json({ success: true, ...parsed });
+      const aiGrowthCat = String(parsed?.growthOpportunityCategory || '').trim().toLowerCase();
+      const rawSecondary = effectiveCategories.slice(1, 6).map((c) => {
+        const formatted = formatCategoryName(c.category);
+        return {
+          name: formatted,
+          spend: Number(c.netSpend.toFixed(0)),
+          isGrowthOpportunity:
+            Boolean(aiGrowthCat) &&
+            (formatted.toLowerCase() === aiGrowthCat ||
+              formatted.toLowerCase().includes(aiGrowthCat) ||
+              aiGrowthCat.includes(formatted.toLowerCase())),
+        };
+      });
+      if (
+        rawSecondary.length >= 2 &&
+        !rawSecondary.some((c) => c.isGrowthOpportunity) &&
+        topCategoryObj &&
+        topCategoryObj.spend > 0
+      ) {
+        const lastIdx = rawSecondary.length - 1;
+        if (rawSecondary[lastIdx].spend < topCategoryObj.spend * 0.15) {
+          rawSecondary[lastIdx].isGrowthOpportunity = true;
+        }
+      }
+
+      const accountSnapshot = {
+        customerName: String(contactRow.company || '').trim() || String(contactRow.name || '').trim() || 'Customer',
+        contactPerson: String(contactRow.name || '').trim() || undefined,
+        accountBadge,
+        location: locationLabel,
+        returnRateLabel,
+        deliveryRelianceLabel,
+        ytdSales: ytdSalesVal,
+        lyrSales: lyrSalesVal,
+        sixMoNetSpend: sixMoNetSpendVal,
+        ytdGpPercent: ytdGpVal,
+        lyrGpPercent: lyrGpVal,
+        sixMoInvoiceCount: last6MonthsPurchases.length,
+        ordersPerMonthAvg,
+        topCategory: topCategoryObj,
+        secondaryCategories: rawSecondary,
+        includeCostData,
+      };
+
+      return res.json({ success: true, mode, ...parsed, accountSnapshot });
     } catch (err) {
       return handleGeminiRouteError(res, err, 'Customer Assistant request failed.', '/api/ai/customer-assistant');
     }

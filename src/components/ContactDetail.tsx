@@ -74,6 +74,7 @@ import {
   type CustomerAssistantResponse,
   type EmailTone,
 } from '../utils/ai-client';
+import { AICustomerSummaryCard } from './crm/AICustomerSummaryCard';
 
 interface Contact {
   id: string;
@@ -239,6 +240,18 @@ export function ContactDetail({
   const [aiEmailPrompt, setAiEmailPrompt] = useState('');
   const [aiEmailTone, setAiEmailTone] = useState<EmailTone>('professional');
   const [isGeneratingEmail, setIsGeneratingEmail] = useState(false);
+
+  // Quick QBR / Appointment scheduler from AI action
+  const [isScheduleQBROpen, setIsScheduleQBROpen] = useState(false);
+  const [isSavingQBR, setIsSavingQBR] = useState(false);
+  const [qbrForm, setQbrForm] = useState({
+    title: '',
+    description: '',
+    date: '',
+    startTime: '10:00',
+    endTime: '11:00',
+    location: '',
+  });
   
   // Bids management state
   const [isBidsDialogOpen, setIsBidsDialogOpen] = useState(false);
@@ -1451,6 +1464,52 @@ export function ContactDetail({
     await handleGenerateContactEmail('followup', reason || suggestedSubject, suggestedSubject);
   };
 
+  const handleOpenScheduleFromAISuggestion = (action: { title: string; reason: string; suggestedSubject?: string }) => {
+    const defaultDateObj = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    const defaultDate = defaultDateObj.toISOString().split('T')[0];
+    const cleanTitle = action.title.replace(/^\s*\d+[\.\)]\s*/, '').trim();
+    const defaultLocation =
+      [contact.address, contact.city, contact.province].filter(Boolean).join(', ') ||
+      `${displayCompany} Office / Video Call`;
+    setQbrForm({
+      title: `${cleanTitle} — ${displayCompany}`,
+      description: action.reason || '',
+      date: defaultDate,
+      startTime: '10:00',
+      endTime: '11:00',
+      location: defaultLocation,
+    });
+    setIsScheduleQBROpen(true);
+  };
+
+  const handleSaveQuickAppointment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qbrForm.title.trim() || !qbrForm.date) {
+      toast.error('Please provide an appointment title and date.');
+      return;
+    }
+    setIsSavingQBR(true);
+    try {
+      const startDateTime = new Date(`${qbrForm.date}T${qbrForm.startTime || '10:00'}`);
+      const endDateTime = new Date(`${qbrForm.date}T${qbrForm.endTime || '11:00'}`);
+      await appointmentsAPI.create({
+        title: qbrForm.title.trim(),
+        description: qbrForm.description.trim(),
+        start_time: startDateTime.toISOString(),
+        end_time: endDateTime.toISOString(),
+        location: qbrForm.location.trim(),
+        contact_id: contact.id,
+      });
+      await loadLinkedAppointments();
+      setIsScheduleQBROpen(false);
+      toast.success('Appointment scheduled and linked to this contact!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to schedule appointment.');
+    } finally {
+      setIsSavingQBR(false);
+    }
+  };
+
   const syncComposeEmailBody = () => {
     if (emailEditorRef.current) {
       setComposeEmailBody(emailEditorRef.current.innerHTML);
@@ -1788,51 +1847,15 @@ export function ContactDetail({
                 </div>
               )}
 
-              {aiAssistantResult && !isLoadingAI && (aiAssistantResult.answer?.trim() || aiAssistantResult.keyHighlights?.length > 0 || aiAssistantResult.suggestedNextActions?.length > 0) && (
-                <div className="space-y-3 rounded-xl border border-indigo-100 dark:border-slate-700/80 bg-white dark:bg-slate-950/80 p-4 shadow-xs">
-                  {aiAssistantResult.answer?.trim() && (
-                    <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{aiAssistantResult.answer}</p>
-                  )}
-
-                  {aiAssistantResult.keyHighlights?.length > 0 && (
-                    <div className="space-y-1">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Key Highlights</p>
-                      <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-200">
-                        {aiAssistantResult.keyHighlights.map((h, i) => (
-                          <li key={i} className="flex items-start gap-2">
-                            <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-indigo-500 shrink-0" />
-                            <span>{h}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {aiAssistantResult.suggestedNextActions?.length > 0 && (
-                    <div className="space-y-2 border-t border-slate-100 dark:border-slate-800 pt-3">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Recommended Next Actions</p>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {aiAssistantResult.suggestedNextActions.map((act, i) => (
-                          <div key={i} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/70 p-2.5 text-xs flex flex-col justify-between gap-2">
-                            <div>
-                              <p className="font-semibold text-slate-900 dark:text-slate-100">{act.title}</p>
-                              <p className="mt-0.5 text-slate-600 dark:text-slate-300">{act.reason}</p>
-                            </div>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs w-fit"
-                              onClick={() => handleOpenEmailFromAISuggestion(act.suggestedSubject || act.title, act.reason)}
-                            >
-                              <Mail className="h-3 w-3 mr-1" />
-                              Draft Follow-up Email
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+              {aiAssistantResult && !isLoadingAI && (aiAssistantResult.answer?.trim() || aiAssistantResult.keyHighlights?.length > 0 || aiAssistantResult.suggestedNextActions?.length > 0 || aiAssistantResult.accountSnapshot) && (
+                <div className="pt-1">
+                  <AICustomerSummaryCard
+                    result={aiAssistantResult}
+                    contact={contact}
+                    includeCostData={['admin', 'super_admin', 'director', 'manager'].includes(String(user?.role || '').toLowerCase())}
+                    onDraftEmail={(act) => handleOpenEmailFromAISuggestion(act.suggestedSubject || act.title, act.reason)}
+                    onScheduleAction={(act) => handleOpenScheduleFromAISuggestion(act)}
+                  />
                 </div>
               )}
             </div>
@@ -3792,6 +3815,91 @@ export function ContactDetail({
               Add Item
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Schedule Appointment / QBR Dialog */}
+      <Dialog open={isScheduleQBROpen} onOpenChange={setIsScheduleQBROpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Calendar className="h-5 w-5 text-blue-600" />
+              Schedule Customer Meeting
+            </DialogTitle>
+            <DialogDescription>
+              Create a linked appointment for {displayCompany}.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveQuickAppointment} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="qbr-title">Title</Label>
+              <Input
+                id="qbr-title"
+                value={qbrForm.title}
+                onChange={(e) => setQbrForm((prev) => ({ ...prev, title: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="qbr-date">Date</Label>
+                <Input
+                  id="qbr-date"
+                  type="date"
+                  value={qbrForm.date}
+                  onChange={(e) => setQbrForm((prev) => ({ ...prev, date: e.target.value }))}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="qbr-start">Start Time</Label>
+                <Input
+                  id="qbr-start"
+                  type="time"
+                  value={qbrForm.startTime}
+                  onChange={(e) => setQbrForm((prev) => ({ ...prev, startTime: e.target.value }))}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="qbr-end">End Time</Label>
+                <Input
+                  id="qbr-end"
+                  type="time"
+                  value={qbrForm.endTime}
+                  onChange={(e) => setQbrForm((prev) => ({ ...prev, endTime: e.target.value }))}
+                  required
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="qbr-location">Location</Label>
+              <Input
+                id="qbr-location"
+                value={qbrForm.location}
+                onChange={(e) => setQbrForm((prev) => ({ ...prev, location: e.target.value }))}
+                placeholder="Office, job site, or video link"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="qbr-notes">Agenda / Notes</Label>
+              <Textarea
+                id="qbr-notes"
+                rows={3}
+                value={qbrForm.description}
+                onChange={(e) => setQbrForm((prev) => ({ ...prev, description: e.target.value }))}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setIsScheduleQBROpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSavingQBR} className="bg-blue-600 hover:bg-blue-700 text-white">
+                {isSavingQBR ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Calendar className="mr-2 h-4 w-4" />}
+                Save Appointment
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
       </div>

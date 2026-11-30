@@ -2,17 +2,48 @@ import { getServerHeaders } from './server-headers';
 
 export type EmailTone = 'professional' | 'friendly' | 'concise' | 'persuasive' | 'direct';
 
+export interface CustomerAccountSnapshot {
+  customerName: string;
+  contactPerson?: string;
+  accountBadge: string;
+  location: string | null;
+  returnRateLabel: string;
+  deliveryRelianceLabel: string | null;
+  ytdSales: number | null;
+  lyrSales: number | null;
+  sixMoNetSpend: number;
+  ytdGpPercent: number | null;
+  lyrGpPercent: number | null;
+  sixMoInvoiceCount: number;
+  ordersPerMonthAvg: number;
+  topCategory: {
+    name: string;
+    spend: number;
+  } | null;
+  secondaryCategories: Array<{
+    name: string;
+    spend: number;
+    isGrowthOpportunity?: boolean;
+  }>;
+  includeCostData: boolean;
+}
+
 export interface CustomerAssistantResponse {
   success: boolean;
+  mode?: 'summary' | 'qa';
   answer: string;
   relationshipStatus: string;
+  marginNote?: string;
+  growthOpportunityCategory?: string;
   keyHighlights: string[];
   suggestedNextActions: Array<{
     title: string;
     actionType: string;
+    buttonLabel?: string;
     reason: string;
     suggestedSubject?: string;
   }>;
+  accountSnapshot?: CustomerAccountSnapshot;
 }
 
 export interface EmailWriterResponse {
@@ -148,11 +179,24 @@ async function postAI<T>(
   const headers = await getServerHeaders(contextHeaders);
   headers['Accept'] = 'application/json';
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(nextPayload),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(nextPayload),
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('AI request timed out after 45 seconds. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const contentType = res.headers.get('content-type') || '';
   const handlerTag = res.headers.get('x-ai-handler') || 'unhandled-or-static';

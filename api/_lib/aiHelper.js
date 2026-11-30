@@ -7,7 +7,6 @@ const FALLBACK_SUPABASE_ANON_KEY =
 
 export const AI_MODEL = 'gemini-4-hydrogen';
 export const AI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-export const AI_SECONDARY_FALLBACK_MODEL = 'gemini-2.5-flash';
 
 export { Type, ThinkingLevel };
 
@@ -180,6 +179,9 @@ function isMissingSupabaseTable(error) {
   const message = String(error?.message || '');
   return code === 'PGRST205' || code === '42P01' || /could not find the table|does not exist/i.test(message);
 }
+
+let cachedGeminiClient = null;
+let cachedGeminiKey = '';
 
 export async function requireGeminiClient(sbClients = [], organizationId = null) {
   const normalizedOrganizationId = normalizeAIOrganizationId(organizationId);
@@ -354,14 +356,18 @@ export async function requireGeminiClient(sbClients = [], organizationId = null)
     );
   }
 
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  if (!cachedGeminiClient || cachedGeminiKey !== key) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    cachedGeminiKey = key;
+  }
+  return cachedGeminiClient;
 }
 
 function extractReadableErrorMessage(raw) {
@@ -381,7 +387,7 @@ function extractReadableErrorMessage(raw) {
 
 function isTransientCapacityError(err) {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /\b(503|502|504|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again/i.test(msg);
+  return /\b(503|502|504|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again|aborted|timeout|ETIMEDOUT|ECONNRESET/i.test(msg);
 }
 
 function isModelUnavailableError(err) {
@@ -407,10 +413,9 @@ function parseModelJsonObject(rawText) {
 
 export async function generateGeminiJSONWithRetry(client, contents, config, requiredNonEmptyField) {
   const attempts = [
-    { model: AI_MODEL, delayMs: 0 },
-    { model: AI_MODEL, delayMs: 650 },
-    { model: AI_FALLBACK_MODEL, delayMs: 400 },
-    { model: AI_SECONDARY_FALLBACK_MODEL, delayMs: 250, dropThinking: true },
+    { model: AI_MODEL, delayMs: 0, timeoutMs: 18000 },
+    { model: AI_FALLBACK_MODEL, delayMs: 250, timeoutMs: 15000, dropThinking: true },
+    { model: AI_MODEL, delayMs: 350, timeoutMs: 15000 },
   ];
 
   let lastErr;
@@ -418,7 +423,10 @@ export async function generateGeminiJSONWithRetry(client, contents, config, requ
     if (attempt.delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
     }
-    const effectiveConfig = { ...config };
+    const effectiveConfig = {
+      ...config,
+      abortSignal: AbortSignal.timeout(attempt.timeoutMs),
+    };
     if (attempt.dropThinking) {
       delete effectiveConfig.thinkingConfig;
     }
