@@ -297,6 +297,40 @@ export function AICustomerSummaryCard({
         </div>
       )}
 
+      {/* Prior Years & Multi-Year History */}
+      {snap?.priorYearsSummary && snap.priorYearsSummary.length > 0 && (
+        <div className={`${compact ? 'px-4 pb-4' : 'px-6 pb-6'}`}>
+          <p className="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2.5">
+            Prior Years History &amp; KPIs
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {snap.priorYearsSummary.map((yr) => (
+              <div
+                key={yr.year}
+                className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 rounded-lg flex items-center justify-between"
+              >
+                <div>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">{yr.year} Annual</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {yr.invoiceCount} invoices logged
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                    {formatWholeCurrency(yr.totalSales)}
+                  </p>
+                  {yr.grossProfitPercent !== null && yr.grossProfitPercent !== undefined && showGp && (
+                    <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {yr.grossProfitPercent.toFixed(1)}% GP
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Recommended Actions */}
       {actions.length > 0 && (
         <div className={`${compact ? 'p-4' : 'p-6'} bg-slate-50 dark:bg-slate-950/50 border-t border-slate-200 dark:border-slate-800`}>

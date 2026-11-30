@@ -366,16 +366,39 @@ export default async function handler(req, res) {
 
     const locationLabel = [contactRow.city, contactRow.province].filter(Boolean).join(', ') || null;
 
+    const annualMap = new Map();
+    for (const p of purchaseRows) {
+      const dt = p.purchase_date ? new Date(p.purchase_date) : null;
+      const yr = dt && !isNaN(dt.getTime()) ? dt.getFullYear() : null;
+      if (!yr) continue;
+      const prev = annualMap.get(yr) || { year: yr, totalSales: 0, invoiceCount: 0, gpSum: 0, gpCount: 0 };
+      prev.totalSales += Number(p.total_amount || 0);
+      prev.invoiceCount += 1;
+      if (p.gp_percent != null && !isNaN(Number(p.gp_percent))) {
+        prev.gpSum += Number(p.gp_percent);
+        prev.gpCount += 1;
+      }
+      annualMap.set(yr, prev);
+    }
+    const priorYearsSummary = Array.from(annualMap.values())
+      .sort((a, b) => b.year - a.year)
+      .map((r) => ({
+        year: r.year,
+        totalSales: Number(r.totalSales.toFixed(2)),
+        invoiceCount: r.invoiceCount,
+        grossProfitPercent: r.gpCount > 0 ? Number((r.gpSum / r.gpCount).toFixed(1)) : null,
+      }));
+
     const client = await requireGeminiClient([ctx.clientSb, ctx.supabase], activeOrgId);
     const prompt =
       mode === 'qa' && question
-        ? `You are the ProSpaces CRM Customer Assistant. Answer the user's question accurately using ONLY the grounded customer record below (including purchaseHistory, invoices, line-item categories, top items, salesMetrics, notes, and deals). Note: negative invoice amounts represent customer returns or credit memos. If something is missing from the record, state clearly that it is not recorded. Also provide a brief marginNote (3-5 words max when cost metrics exist), identify any under-penetrated growthOpportunityCategory from secondary categories if applicable, and 2-3 recommended next actions with actionType ("schedule_qbr", "schedule_meeting", "email_followup", "quote_followup", or "call") and concise buttonLabel ("Schedule QBR" or "Draft Follow-up Email").\n\nUser Question: "${question}"\n\nCustomer Record JSON:\n${JSON.stringify(customerPayload)}`
-        : `You are the ProSpaces CRM Customer Assistant. Analyze the grounded customer record below and return:
-1. "answer": A crisp 2-sentence executive summary of the customer's volume, purchasing focus, operational reliance, and relationship health (concise, executive tone, no bullet points).
+        ? `You are the ProSpaces CRM Customer Assistant. Answer the user's question accurately using ONLY the grounded customer record below (including purchaseHistory, priorYearsSummary, invoices, line-item categories, top items, salesMetrics, notes, and deals). Note: negative invoice amounts represent customer returns or credit memos. If something is missing from the record, state clearly that it is not recorded. Also provide a brief marginNote (3-5 words max when cost metrics exist), identify any under-penetrated growthOpportunityCategory from secondary categories if applicable, and 2-3 recommended next actions with actionType ("schedule_qbr", "schedule_meeting", "email_followup", "quote_followup", or "call") and concise buttonLabel ("Schedule QBR" or "Draft Follow-up Email").\n\nUser Question: "${question}"\n\nCustomer Record JSON:\n${JSON.stringify(customerPayload)}`
+        : `You are the ProSpaces CRM Customer Assistant. Analyze the grounded customer record below (incorporating current YTD sales, 6-month activity, prior years history & KPIs in priorYearsSummary, LYR sales/GP%, and purchasing habits) and return:
+1. "answer": A rich 2-3 sentence executive summary that explicitly contrasts current YTD performance with previous years history, prior year volume/sales, multi-year trajectory, operational reliance, and relationship health (concise, executive tone, no bullet points).
 2. "relationshipStatus": Short tier/status label (e.g. "VIP Account", "Active Account", "Growth Prospect").
 3. "marginNote": A 3-5 word summary of GP margin performance if cost metrics are present (e.g. "Strong margin expansion", "Stable margin profile"), or sales trend if cost metrics are omitted.
 4. "growthOpportunityCategory": Name of one secondary spend category with the clearest cross-sell upside (or empty string if none).
-5. "keyHighlights": 3 concise factual highlights from purchases, deals, or notes.
+5. "keyHighlights": 3-4 concise factual highlights that explicitly cite prior years sales, LYR comparisons, invoice counts, and purchase trends.
 6. "suggestedNextActions": 2-3 concrete, numbered-ready next actions grounded ONLY in the record. For each action provide:
    - "title": Short action title (no leading numbers)
    - "actionType": One of "schedule_qbr", "schedule_meeting", "email_followup", "quote_followup", "call"

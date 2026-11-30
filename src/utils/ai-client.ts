@@ -2,6 +2,13 @@ import { getServerHeaders } from './server-headers';
 
 export type EmailTone = 'professional' | 'friendly' | 'concise' | 'persuasive' | 'direct';
 
+export interface PriorYearRecord {
+  year: number;
+  totalSales: number;
+  invoiceCount: number;
+  grossProfitPercent?: number | null;
+}
+
 export interface CustomerAccountSnapshot {
   customerName: string;
   contactPerson?: string;
@@ -25,6 +32,7 @@ export interface CustomerAccountSnapshot {
     spend: number;
     isGrowthOpportunity?: boolean;
   }>;
+  priorYearsSummary: PriorYearRecord[];
   includeCostData: boolean;
 }
 
