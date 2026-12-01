@@ -3128,7 +3128,7 @@ CRITICAL RULES:
 Return structured results in required JSON format.`;
 
             const response = await gemini.models.generateContent({
-              model: 'gemini-2.5-flash',
+              model: 'gemini-3.8-flash',
               contents: {
                 parts: [
                   { inlineData: { mimeType, data: base64Data } },
@@ -4522,7 +4522,7 @@ Result:
 `;
 
       const response = await client.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.8-flash',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
@@ -4599,7 +4599,7 @@ Return JSON matching this schema:
 }`;
 
       const response = await client.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.8-flash',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',

@@ -2,8 +2,8 @@ import type { Express, Request, Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
-const AI_MODEL = 'gemini-2.5-flash';
-const AI_FALLBACK_MODEL = 'gemini-2.5-flash';
+const AI_MODEL = 'gemini-3.8-flash';
+const AI_FALLBACK_MODEL = 'gemini-3.8-flash';
 const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
 
 function normalizeAIOrganizationId(organizationId?: string | null): string | null {
