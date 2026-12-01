@@ -4522,7 +4522,7 @@ Result:
 `;
 
       const response = await client.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
@@ -4599,7 +4599,7 @@ Return JSON matching this schema:
 }`;
 
       const response = await client.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
