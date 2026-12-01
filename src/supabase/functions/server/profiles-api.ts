@@ -106,15 +106,28 @@ export function profilesAPI(app: Hono) {
         return c.json({ error: 'Unauthorized: ' + (authError?.message || 'No user') }, 401);
       }
 
-      // Check if profile already exists
-      const { data: existing } = await supabase
+      // Check if profile already exists by ID or email
+      const { data: existingById } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
-      if (existing) {
-        return c.json({ profile: existing, created: false });
+      if (existingById) {
+        return c.json({ profile: existingById, created: false });
+      }
+
+      if (user.email) {
+        const { data: existingByEmail } = await supabase
+          .from('profiles')
+          .select('*')
+          .ilike('email', user.email)
+          .limit(1)
+          .maybeSingle();
+
+        if (existingByEmail) {
+          return c.json({ profile: { ...existingByEmail, id: user.id }, created: false });
+        }
       }
 
       // Create profile from auth metadata

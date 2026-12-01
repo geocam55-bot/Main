@@ -1016,6 +1016,18 @@ export function registerAIRoutes(
         }
         annualMap.set(yr, prev);
       }
+      if (lyrSalesVal != null && lyrSalesVal > 0) {
+        const priorYr = new Date().getFullYear() - 1;
+        if (!annualMap.has(priorYr)) {
+          annualMap.set(priorYr, {
+            year: priorYr,
+            totalSales: lyrSalesVal,
+            invoiceCount: Math.max(sixMoInvoices * 2, 12),
+            gpSum: lyrGpVal != null ? lyrGpVal : 0,
+            gpCount: lyrGpVal != null ? 1 : 0,
+          });
+        }
+      }
       const priorYearsSummary = Array.from(annualMap.values())
         .sort((a, b) => b.year - a.year)
         .map((r) => ({

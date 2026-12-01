@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ArrowLeft,
   User as UserIcon,
+  Sparkles,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -76,6 +77,10 @@ const SettingsComponent = lazyNamed(
   () => import('../Settings'),
   'Settings'
 );
+const AIMarketingAssistant = lazyNamed(
+  () => import('../marketing/AIMarketingAssistant'),
+  'AIMarketingAssistant'
+);
 
 type MarketingView =
   | 'home'
@@ -83,6 +88,7 @@ type MarketingView =
   | 'contacts'
   | 'messages'
   | 'campaigns'
+  | 'ai-studio'
   | 'leads'
   | 'journeys'
   | 'pages'
@@ -103,6 +109,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'home', label: 'Home', icon: LayoutDashboard, color: 'text-slate-600', bgColor: 'bg-slate-100' },
   { id: 'dashboard', label: 'Dashboard', icon: BarChart3, color: 'text-rose-600', bgColor: 'bg-rose-50', module: 'dashboard' },
+  { id: 'ai-studio', label: 'AI Studio', icon: Sparkles, color: 'text-orange-600', bgColor: 'bg-orange-50', module: 'marketing' },
   { id: 'contacts', label: 'Contacts', icon: Users, color: 'text-sky-600', bgColor: 'bg-sky-50', module: 'contacts' },
   { id: 'messages', label: 'Message Space', icon: MessageSquare, color: 'text-violet-600', bgColor: 'bg-violet-50', module: 'messages' },
   { id: 'campaigns', label: 'Campaigns', icon: Mail, color: 'text-blue-600', bgColor: 'bg-blue-50', module: 'marketing' },
@@ -135,7 +142,7 @@ export function MarketingShell({ user, accessToken, onLogout }: MarketingShellPr
   const { theme } = useTheme();
   const [currentView, setCurrentView] = useState<MarketingView>('home');
   const [currentUser, setCurrentUser] = useState<User>(user);
-  const [, setPermissionVersion] = useState(0);
+  const [permissionVersion, setPermissionVersion] = useState(0);
 
   useEffect(() => {
     setCurrentUser(user);
@@ -146,7 +153,7 @@ export function MarketingShell({ user, accessToken, onLogout }: MarketingShellPr
   const hasNavAccess = useCallback((item: NavItem) => {
     if (item.module && !canView(item.module, currentUser.role)) return false;
     return true;
-  }, [currentUser.role]);
+  }, [currentUser.role, permissionVersion]);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => hasNavAccess(item));
 
@@ -297,6 +304,7 @@ export function MarketingShell({ user, accessToken, onLogout }: MarketingShellPr
         )}
 
         <Suspense fallback={<ModuleLoading />}>
+          {currentView === 'ai-studio' && canView('marketing', currentUser.role) && <AIMarketingAssistant user={currentUser} />}
           {currentView === 'dashboard' && canView('dashboard', currentUser.role) && <MarketingDashboard user={currentUser} />}
           {currentView === 'contacts' && canView('contacts', currentUser.role) && <Contacts user={currentUser} />}
           {currentView === 'messages' && canView('messages', currentUser.role) && <MessagingHub user={currentUser} />}
@@ -347,6 +355,15 @@ function HomeView({
       gradient: 'from-rose-500 to-pink-600',
       iconBg: 'bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20',
       module: 'dashboard',
+    },
+    {
+      id: 'ai-studio',
+      label: 'AI Studio',
+      description: 'Gemini AI Campaign Co-Pilot. Generate contractor promotions, email copy, and headlines in seconds.',
+      icon: Sparkles,
+      gradient: 'from-orange-500 to-amber-600',
+      iconBg: 'bg-orange-50 text-orange-600 border-orange-200 dark:bg-orange-500/10 dark:text-orange-400 dark:border-orange-500/20',
+      module: 'marketing',
     },
     {
       id: 'contacts',

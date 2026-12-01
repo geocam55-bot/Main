@@ -301,6 +301,45 @@ describe('Logistics non-Admin login & Dispatcher RBAC enforcement', () => {
     expect(res.body.user.roles).toEqual(['Driver']);
   });
 
+  it('returns an actionable error instead of generic wrong-password for passwordless roster rows', async () => {
+    mocks.usersRows = [
+      {
+        id: 'USR-21607',
+        tenantId: 'rona_atlantic',
+        email: 'george.campbell@ronaatlantic.ca',
+        role: 'SUPER_ADMIN',
+        password: '',
+        status: 'Active',
+      },
+    ];
+
+    const req = {
+      method: 'POST',
+      headers: { host: 'localhost:3000' },
+      body: { email: 'george.campbell@ronaatlantic.ca', password: 'SomePassword1!' },
+    };
+    const res = createResponse();
+
+    await loginHandler(req, res);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body.error).toContain('No login password is configured in Supabase');
+  });
+
+  it('rejects hardcoded fallback passwords for superadmin emails when Supabase Auth and DB reject them', async () => {
+    const req = {
+      method: 'POST',
+      headers: { host: 'localhost:3000' },
+      body: { email: 'george.campbell@prospaces.com', password: 'ProSpaces2026!' },
+    };
+    const res = createResponse();
+
+    await loginHandler(req, res);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body.found).toBe(false);
+  });
+
   it('blocks unauthenticated requests on save-state and delete-record with 401', async () => {
     const saveRes = createResponse();
     await saveStateHandler(

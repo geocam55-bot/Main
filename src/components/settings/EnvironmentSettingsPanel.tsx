@@ -103,6 +103,8 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
   const [smtpFrom, setSmtpFrom] = useState('');
   const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [smtpTestResult, setSmtpTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   // General Variable Form state
   const [key, setKey] = useState('');
@@ -370,12 +372,56 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
         }
       }
 
-      toast.success('SMTP Email settings saved successfully for this organization!');
+      toast.success(
+        scope === 'system'
+          ? 'System SMTP settings saved! Use "Test SMTP" to verify login.'
+          : 'SMTP Email settings saved successfully for this organization!'
+      );
+      setSmtpTestResult(null);
       await loadVariables();
     } catch (err: any) {
       toast.error(`Failed to save SMTP settings: ${err.message || err}`);
     } finally {
       setSavingSmtp(false);
+    }
+  };
+
+  const handleTestSmtp = async () => {
+    setTestingSmtp(true);
+    setSmtpTestResult(null);
+    try {
+      const headers = await getServerHeaders();
+      const resp = await fetch('/api/secure-env/test-smtp', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          scope,
+          organizationId: scope === 'tenant' ? orgId : undefined,
+          host: smtpHost.trim(),
+          port: smtpPort.trim(),
+          user: smtpUser.trim(),
+          pass: smtpPassword.trim(),
+          email: smtpEmail.trim(),
+          from: smtpFrom.trim(),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.success) {
+        const errMsg = data.error || 'SMTP verification failed.';
+        setSmtpTestResult({ ok: false, message: errMsg });
+        toast.error(errMsg);
+        return;
+      }
+      const okMsg = data.message || `Verified ${data.host}:${data.port}`;
+      setSmtpTestResult({ ok: true, message: okMsg });
+      toast.success(okMsg);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to test SMTP connection.';
+      setSmtpTestResult({ ok: false, message: errMsg });
+      toast.error(errMsg);
+    } finally {
+      setTestingSmtp(false);
     }
   };
 
@@ -843,14 +889,41 @@ export function EnvironmentSettingsPanel({ scope, organizationId }: EnvironmentS
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-border">
+            {smtpTestResult && (
+              <div
+                className={`rounded-md border px-3 py-2 text-xs ${
+                  smtpTestResult.ok
+                    ? 'border-emerald-500/40 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200'
+                    : 'border-red-500/40 bg-red-50 text-red-800 dark:bg-red-950/30 dark:text-red-200'
+                }`}
+              >
+                {smtpTestResult.message}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
               <p className="text-[11px] text-muted-foreground">
-                Saves all 5 SMTP variables exclusively to organization <span className="font-mono">{orgId}</span>.
+                {scope === 'system'
+                  ? 'Saves SMTP System Variables globally in Supabase (app_env_vars).'
+                  : <>Saves all SMTP variables exclusively to organization <span className="font-mono">{orgId}</span>.</>}
               </p>
-              <Button type="submit" size="sm" disabled={savingSmtp} className="gap-1.5">
-                <Save className="h-3.5 w-3.5" />
-                {savingSmtp ? 'Saving SMTP...' : 'Save SMTP Configuration'}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={testingSmtp || savingSmtp}
+                  onClick={handleTestSmtp}
+                  className="gap-1.5"
+                >
+                  {testingSmtp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+                  {testingSmtp ? 'Testing...' : 'Test SMTP'}
+                </Button>
+                <Button type="submit" size="sm" disabled={savingSmtp} className="gap-1.5">
+                  <Save className="h-3.5 w-3.5" />
+                  {savingSmtp ? 'Saving SMTP...' : 'Save SMTP Configuration'}
+                </Button>
+              </div>
             </div>
           </form>
         </CardContent>

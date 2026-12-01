@@ -18,7 +18,7 @@ import os from 'os';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import { GoogleGenAI, Type } from "@google/genai";
-import { registerLogisticsServer, getSupabase, sendSystemEmail, getSmtpConfig, resolveTenantBranding, buildTenantDeliveryEmailHtml } from "./src/server/logistics-server";
+import { registerLogisticsServer, getSupabase, sendSystemEmail, getSmtpConfig, loadSmtpConfigFromSupabase, resolveSmtpConfig, verifySmtpTransport, resolveTenantBranding, buildTenantDeliveryEmailHtml } from "./src/server/logistics-server";
 import { registerAIRoutes } from "./src/server/ai-routes";
 import {
   APP_SESSION_COOKIE_NAME,
@@ -26,6 +26,7 @@ import {
   SUPER_ADMIN_EMAILS,
   clearAppSessionCookie,
   getClaimedSuperAdminRecord,
+  hashPasswordScrypt,
   isCookieCsrfSafe,
   isMissingTableError,
   parseCookies,
@@ -2707,7 +2708,8 @@ async function startServer() {
 
       console.log(`[TopLevel Resend Email] Dispatching for Ticket ${deliveryId || trackingNumToUse} to ${emailToUse} (Tenant: ${branding.tenantName}, Sender: ${branding.departmentName})`);
 
-      const smtpCfg = getSmtpConfig();
+      const dbForMail = getPrivilegedDb(req);
+      const smtpCfg = await loadSmtpConfigFromSupabase(dbForMail, branding.tenantId);
       const senderAddress = smtpCfg.smtpUser || "support@prospacescrm.ca";
       const fromHeader = `"${branding.departmentName}" <${senderAddress}>`;
 
@@ -2727,7 +2729,8 @@ async function startServer() {
         from: fromHeader,
         to: emailToUse,
         subject: emailSubject,
-        html: emailHtml
+        html: emailHtml,
+        resolvedConfig: smtpCfg
       });
 
       const transportStatus = mailResult.transport;
@@ -2858,7 +2861,15 @@ async function startServer() {
       }
       const adminSb = caller.dbClient;
       let profile: any = null;
-      if (caller.userEmail) {
+      if (caller.userId) {
+        const { data: profById } = await adminSb
+          .from('profiles')
+          .select('*')
+          .eq('id', caller.userId)
+          .maybeSingle();
+        if (profById) profile = profById;
+      }
+      if (!profile && caller.userEmail) {
         const { data: profByEmail } = await adminSb
           .from('profiles')
           .select('*')
@@ -2867,19 +2878,29 @@ async function startServer() {
           .maybeSingle();
         if (profByEmail) profile = profByEmail;
       }
-      if (!profile && caller.userId) {
-        const { data: profById } = await adminSb
-          .from('profiles')
-          .select('*')
-          .eq('id', caller.userId)
-          .maybeSingle();
-        if (profById) profile = profById;
+
+      let resolvedRole = profile?.role || caller.userRole || '';
+      let resolvedOrgId = normalizeExpressOrgId(profile?.organization_id || caller.organizationId);
+      if ((!resolvedRole || !profile?.organization_id) && caller.userId) {
+        try {
+          const { data: membership } = await adminSb
+            .from('organization_members')
+            .select('organization_id, role')
+            .eq('user_id', caller.userId)
+            .limit(1)
+            .maybeSingle();
+          if (membership) {
+            if (!resolvedRole && membership.role) resolvedRole = String(membership.role);
+            if (!profile?.organization_id && membership.organization_id) {
+              resolvedOrgId = normalizeExpressOrgId(membership.organization_id);
+            }
+          }
+        } catch {}
       }
 
       const resolvedId = profile?.id || caller.userId;
       const resolvedEmail = profile?.email || caller.userEmail;
-      const resolvedRole = profile?.role || caller.userRole || 'standard_user';
-      const resolvedOrgId = normalizeExpressOrgId(profile?.organization_id || caller.organizationId);
+      resolvedRole = resolvedRole || 'standard_user';
       const resolvedName = profile?.name || resolvedEmail?.split('@')[0] || 'User';
 
       // If caller doesn't already have a Supabase JWT, mint one so client RLS + Edge Function calls work seamlessly
@@ -2973,6 +2994,27 @@ async function startServer() {
         .eq('id', caller.userId)
         .select('id')
         .maybeSingle();
+
+      // Also sync hashed password to logistics users table if any rows match this email
+      try {
+        const adminDb = getPrivilegedDb(req);
+        const { data: matchedUsers } = await adminDb
+          .from('users')
+          .select('id, phone')
+          .ilike('email', caller.userEmail);
+        if (Array.isArray(matchedUsers) && matchedUsers.length > 0) {
+          const pwHash = hashPasswordScrypt(newPassword);
+          for (const u of matchedUsers) {
+            const rawPhone = String(u.phone || '');
+            const strippedPhone = rawPhone.replace(/\|\|pw:[^|]+/g, '').trim();
+            const syncedPhone = strippedPhone ? `${strippedPhone} ||pw:${pwHash}` : `||pw:${pwHash}`;
+            await adminDb
+              .from('users')
+              .update({ password: pwHash, phone: syncedPhone })
+              .eq('id', u.id);
+          }
+        }
+      } catch {}
 
       return res.json({
         success: true,
@@ -3341,11 +3383,19 @@ Return structured results in required JSON format.`;
         : (authData.user.user_metadata?.organizationId ? String(authData.user.user_metadata.organizationId) : '');
 
       try {
-        const { data: profile } = await adminSb
+        const { data: profileById } = await adminSb
           .from('profiles')
           .select('role, organization_id')
           .eq('id', authData.user.id)
           .maybeSingle();
+        const profile = profileById || (userEmail
+          ? (await adminSb
+              .from('profiles')
+              .select('role, organization_id')
+              .ilike('email', userEmail)
+              .limit(1)
+              .maybeSingle()).data
+          : null);
         if (profile) {
           if (profile.role) userRole = String(profile.role);
           if (profile.organization_id) userOrgId = String(profile.organization_id);
@@ -3482,6 +3532,9 @@ Return structured results in required JSON format.`;
       if (cleanKey === 'GEMINI_API_KEY' || cleanKey === 'GOOGLE_GEMINI_API_KEY' || cleanKey === 'GOOGLE_API_KEY') {
         process.env.GEMINI_API_KEY = cleanVal;
       }
+      if (scope === 'system' && cleanKey.includes('SMTP')) {
+        process.env[cleanKey] = cleanVal;
+      }
 
       const nowIso = new Date().toISOString();
 
@@ -3548,11 +3601,70 @@ Return structured results in required JSON format.`;
           console.error('[Server /api/secure-env/save] App save error:', error);
           return res.status(500).json({ success: false, error: error.message });
         }
+        try {
+          await auth.dbClient!
+            .from('kv_store_8405be07')
+            .upsert({ key: `system_env_var:${cleanKey}`, value: upsertRow }, { onConflict: 'key' });
+        } catch {}
         return res.json({ success: true, message: `Saved ${cleanKey} to app_env_vars` });
       }
     } catch (err: any) {
       console.error('[Server /api/secure-env/save] Exception:', err);
       return res.status(500).json({ success: false, error: err.message || 'Server error' });
+    }
+  });
+
+  app.post('/api/secure-env/test-smtp', async (req, res) => {
+    try {
+      const { scope: rawScope, organizationId, host, port, user, pass, email, from } = req.body || {};
+      const scope = String(rawScope || 'system').trim().toLowerCase() === 'tenant' ? 'tenant' : 'system';
+      const auth = await resolveExpressSecureEnvAuth(req, scope, organizationId);
+      if (auth.error) {
+        return res.status(auth.status).json({ success: false, error: auth.error });
+      }
+
+      const savedCfg = await loadSmtpConfigFromSupabase(
+        auth.dbClient,
+        scope === 'tenant' ? auth.organizationId : undefined
+      );
+      const overrideMap: Record<string, string> = {};
+      if (host) overrideMap.SYSTEM_SMTP_HOST = String(host).trim();
+      if (port) overrideMap.SYSTEM_SMTP_PORT = String(port).trim();
+      if (user) overrideMap.SYSTEM_SMTP_USER = String(user).trim();
+      if (pass) overrideMap.SYSTEM_SMTP_PASS = String(pass).trim();
+      if (email) overrideMap.SYSTEM_SMTP_EMAIL = String(email).trim();
+      if (from) overrideMap.SYSTEM_SMTP_FROM = String(from).trim();
+
+      const cfgToTest = Object.keys(overrideMap).length > 0
+        ? resolveSmtpConfig(overrideMap, {
+            SYSTEM_SMTP_HOST: savedCfg.smtpHost,
+            SYSTEM_SMTP_PORT: String(savedCfg.smtpPort),
+            SYSTEM_SMTP_USER: savedCfg.smtpUser,
+            SYSTEM_SMTP_PASS: savedCfg.smtpPass,
+            SYSTEM_SMTP_EMAIL: savedCfg.smtpEmail,
+            SYSTEM_SMTP_FROM: savedCfg.smtpFrom,
+          }, 'test-override')
+        : savedCfg;
+
+      const check = await verifySmtpTransport(cfgToTest);
+      if (!check.ok) {
+        return res.status(400).json({
+          success: false,
+          host: cfgToTest.smtpHost,
+          port: cfgToTest.smtpPort,
+          error: check.error || 'SMTP verification failed.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        host: cfgToTest.smtpHost,
+        port: check.port || cfgToTest.smtpPort,
+        user: cfgToTest.smtpUser,
+        message: `Connected and authenticated with ${cfgToTest.smtpHost}:${check.port || cfgToTest.smtpPort}`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'SMTP test failed.' });
     }
   });
 
@@ -4151,6 +4263,65 @@ Return structured results in required JSON format.`;
       res.status(500).json({ success: false, error: err.message });
     }
   });
+
+  const runTaskHandler = async (req: express.Request, res: express.Response) => {
+    const taskId = req.body?.taskId || req.params?.id;
+    if (!taskId) {
+      return res.status(400).json({ success: false, error: 'taskId is required' });
+    }
+    const tasks = loadJson(TASKS_FILE, []);
+    let task = tasks.find(t => t.id === taskId);
+    if (!task) {
+      const adminDb = getPrivilegedDb(req);
+      try {
+        const { data: dbData } = await adminDb
+          .from('kv_store_8405be07')
+          .select('value')
+          .eq('key', 'import_export_tasks')
+          .maybeSingle();
+        const supabaseTasks = dbData?.value || [];
+        const tIdx = supabaseTasks.findIndex((t: any) => t.id === taskId);
+        if (tIdx === -1) {
+          return res.status(404).json({ success: false, error: 'Task not found' });
+        }
+        const supabaseTask = supabaseTasks[tIdx];
+        supabaseTask.status = 'running';
+        await adminDb.from('kv_store_8405be07').upsert({ key: 'import_export_tasks', value: supabaseTasks });
+        const logResult = await executeSupabaseScheduledTask(supabaseTask);
+        const { data: reloadData } = await adminDb.from('kv_store_8405be07').select('value').eq('key', 'import_export_tasks').maybeSingle();
+        const currentTasks = reloadData?.value || [];
+        const matchIdx = currentTasks.findIndex((t: any) => t.id === taskId);
+        if (matchIdx !== -1) {
+          const tRef = currentTasks[matchIdx];
+          tRef.status = tRef.recurrence === 'one-time' ? 'completed' : 'active';
+          tRef.lastRunTime = new Date().toISOString();
+          tRef.lastRunResult = logResult.status;
+        }
+        await adminDb.from('kv_store_8405be07').upsert({ key: 'import_export_tasks', value: currentTasks });
+        return res.json({ success: logResult.status === 'success', logResult });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, error: err.message });
+      }
+    }
+    task.status = 'running';
+    saveJson(TASKS_FILE, tasks);
+    try {
+      const logResult = await executeScheduledTask(task);
+      task.status = 'active';
+      task.lastRunTime = new Date().toISOString();
+      task.lastRunResult = logResult.status;
+      saveJson(TASKS_FILE, tasks);
+      return res.json({ success: true, logResult });
+    } catch (err: any) {
+      task.status = 'active';
+      task.lastRunResult = 'failed';
+      saveJson(TASKS_FILE, tasks);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  };
+
+  app.post('/api/import-export/execute-task', runTaskHandler);
+  app.post('/make-server-8405be07/import-export/execute-task', runTaskHandler);
 
   app.get('/api/import-export/history', (req, res) => {
     const logs = loadJson(LOGS_FILE, []);
@@ -6649,7 +6820,7 @@ self.addEventListener('activate', (event) => {
       const values: Record<string, string> = {};
       const configuredSecrets: string[] = [];
       const SECRET_KEY_NAMES = new Set([
-        'SYSTEM_SMTP_PASSWORD', 'SMTP_PASS', 'GEMINI_API_KEY', 'GOOGLE_MAPS_PLATFORM_KEY',
+        'SYSTEM_SMTP_PASS', 'SYSTEM_SMTP_PASSWORD', 'SMTP_PASS', 'SMTP_PASSWORD', 'GEMINI_API_KEY', 'GOOGLE_MAPS_PLATFORM_KEY',
         'AZURE_CLIENT_SECRET', 'GOOGLE_CLIENT_SECRET', 'FLEET_COMPLETE_PASSWORD', 'FLEET_COMPLETE_API_KEY'
       ]);
 
@@ -6706,7 +6877,12 @@ self.addEventListener('activate', (event) => {
         if (values && typeof values === 'object') {
           for (const [key, val] of Object.entries(values)) {
             if (val) {
-              await auth.dbClient!.from('app_env_vars').upsert({ key, value: String(val), updated_at: nowIso }, { onConflict: 'key' });
+              const row = { key, value: String(val), updated_at: nowIso };
+              await auth.dbClient!.from('app_env_vars').upsert(row, { onConflict: 'key' });
+              if (key.includes('SMTP')) process.env[key] = String(val);
+              try {
+                await auth.dbClient!.from('kv_store_8405be07').upsert({ key: `system_env_var:${key}`, value: row }, { onConflict: 'key' });
+              } catch {}
             }
           }
         }
@@ -7721,18 +7897,22 @@ self.addEventListener('activate', (event) => {
       const to = String(req.body?.to || '').trim();
       if (!to) return res.status(400).json({ error: 'Missing required field: to' });
 
+      const smtpCfg = await loadSmtpConfigFromSupabase(caller.dbClient, caller.organizationId);
       const result = await sendSystemEmail({
         to,
         subject: 'ProSpaces Billing SMTP Test',
         html: '<p>This is a billing SMTP test email from ProSpaces CRM.</p><p>If you received this, the scoped billing sender configuration is working.</p>',
         text: 'This is a billing SMTP test email from ProSpaces CRM. If you received this, the scoped billing sender configuration is working.',
+        supabase: caller.dbClient,
+        tenantId: caller.organizationId,
+        resolvedConfig: smtpCfg,
       });
       if (!result.success) {
         return res.status(500).json({ error: result.error || 'Failed to send billing test email' });
       }
       return res.json({
         success: true,
-        sender: getExpressScopedEmailConfig().supportEmail,
+        sender: smtpCfg.smtpEmail || getExpressScopedEmailConfig().supportEmail,
         message: 'System email sent successfully',
       });
     } catch (err: any) {

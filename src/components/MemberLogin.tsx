@@ -20,6 +20,7 @@ import { ImageWithFallback } from './figma/ImageWithFallback';
 import type { User, UserRole } from '../App';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
 import { setAppSessionToken } from '../utils/server-headers';
+import { requestPasswordResetEmail } from '../utils/forgot-password-client';
 
 const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
 
@@ -113,12 +114,8 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
     setError('');
     setSuccessMessage('');
     try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/`,
-      });
-      if (error) throw error;
-      setSuccessMessage('Password reset email sent! Check your inbox.');
+      const msg = await requestPasswordResetEmail(email);
+      setSuccessMessage(msg);
       setShowForgotPassword(false);
     } catch (err: any) {
       setError(`Failed to send reset email: ${err.message}`);
@@ -135,9 +132,10 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
 
     try {
       const supabase = createClient();
+      const cleanEmail = email.trim();
 
       const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
-        email,
+        email: cleanEmail,
         password,
       });
 
@@ -154,12 +152,12 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${publicAnonKey}` },
-                body: JSON.stringify({ email }),
+                body: JSON.stringify({ email: cleanEmail }),
               }
             );
             
             if (confirmResp.ok) {
-              const { data: retryData, error: retryError } = await supabase.auth.signInWithPassword({ email, password });
+              const { data: retryData, error: retryError } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
               if (!retryError && retryData?.session && retryData?.user) {
                 activeSignIn = retryData;
                 activeError = null;
@@ -179,7 +177,7 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
               credentials: 'same-origin',
-              body: JSON.stringify({ email: email.trim(), password: password.trim() })
+              body: JSON.stringify({ email: cleanEmail, password })
             });
             const authResult = await authResp.json().catch(() => ({}));
             if (authResp.ok && authResult.found && authResult.user && !authResult.error) {
@@ -280,7 +278,7 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
         // Server-side profile ensure failed – falling back to client-side fetch
       }
 
-      // Fallback: fetch profile client-side by ID, then by email
+      // Fallback: fetch profile client-side by ID, then by email, then server session-profile
       if (!profile) {
         const { data: byId } = await supabase
           .from('profiles')
@@ -293,7 +291,8 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
           const { data: byEmail } = await supabase
             .from('profiles')
             .select('*')
-            .eq('email', activeSignIn.user.email.toLowerCase())
+            .ilike('email', activeSignIn.user.email.trim())
+            .limit(1)
             .maybeSingle();
           if (byEmail) {
             profile = { ...byEmail, id: activeSignIn.user.id };
@@ -301,13 +300,37 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
         }
       }
 
+      if (!profile) {
+        try {
+          const spResp = await fetch('/api/auth/session-profile', {
+            method: 'GET',
+            headers: {
+              'X-User-Token': activeSignIn.session.access_token,
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+          });
+          if (spResp.ok) {
+            const spData = await spResp.json().catch(() => ({}));
+            if (spData?.success && spData?.user) {
+              profile = {
+                id: spData.user.id || activeSignIn.user.id,
+                email: spData.user.email || activeSignIn.user.email,
+                name: spData.user.full_name || spData.user.name,
+                role: spData.user.role,
+                avatar_url: spData.user.avatar_url,
+                organization_id: spData.user.organization_id || spData.user.organizationId,
+              };
+            }
+          }
+        } catch {}
+      }
+
       // If profile is still not found, construct a safe default profile rather than throwing an error
       if (!profile) {
-        const normEmail = (activeSignIn.user.email || email).toLowerCase();
+        const normEmail = (activeSignIn.user.email || email).toLowerCase().trim();
         const defaultRole = (normEmail === 'george.campbell@prospaces.com' || normEmail === 'superadmin@prospaces.com' || normEmail === 'geocam55@gmail.com')
           ? 'super_admin'
-          : (normEmail.includes('george') || normEmail.includes('geocam'))
-          ? 'admin'
           : (activeSignIn.user.user_metadata?.role || 'standard_user');
 
         profile = {
@@ -315,7 +338,7 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
           email: activeSignIn.user.email || email,
           name: activeSignIn.user.user_metadata?.name || activeSignIn.user.user_metadata?.full_name || email.split('@')[0],
           role: defaultRole,
-          organization_id: activeSignIn.user.user_metadata?.organization_id || '34638283-7b3d-47e2-bec8-a9e600e28c4a',
+          organization_id: activeSignIn.user.user_metadata?.organization_id || PRIMARY_ORG_UUID,
         };
       }
 
@@ -467,7 +490,9 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
                 <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <Input
                   id="member-email"
+                  name="email"
                   type="email"
+                  autoComplete="email"
                   placeholder="you@company.com"
                   value={email}
                   onChange={(e) => {
@@ -480,6 +505,21 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
                   className="pl-10 h-12 rounded-xl border-slate-700 bg-slate-900 text-white placeholder:text-slate-500 focus:border-blue-500 focus:ring-blue-500/20 text-base"
                 />
               </div>
+              {/camapbell@/i.test(email) && (
+                <p className="text-xs text-amber-300 flex items-center justify-between gap-2 pt-0.5">
+                  <span>Notice: &ldquo;camapbell&rdquo; looks misspelled.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmail(email.replace(/camapbell@/gi, 'campbell@'));
+                      setError('');
+                    }}
+                    className="underline font-medium text-blue-400 hover:text-blue-300 shrink-0"
+                  >
+                    Use campbell@
+                  </button>
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">

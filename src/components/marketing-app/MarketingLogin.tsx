@@ -20,8 +20,20 @@ import {
 import { createClient, getSupabaseUrl } from '../../utils/supabase/client';
 import { publicAnonKey } from '../../utils/supabase/info';
 import { ChangePasswordDialog } from '../ChangePasswordDialog';
-import { canAccessSpace, initializePermissions } from '../../utils/permissions';
+import { canAccessSpace, initializePermissions, getNormalizedRole } from '../../utils/permissions';
+import { setAppSessionToken } from '../../utils/server-headers';
+import { requestPasswordResetEmail } from '../../utils/forgot-password-client';
 import type { User, UserRole } from '../../App';
+
+const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+
+function normalizeLoginOrgId(orgId?: string | null): string {
+  const trimmed = String(orgId || '').trim();
+  if (!trimmed || trimmed === 'rona_atlantic' || trimmed === 'org_001' || trimmed === 'default-org' || trimmed === 'default_org') {
+    return PRIMARY_ORG_UUID;
+  }
+  return trimmed;
+}
 
 type LoginDestination = 'marketing' | 'crm';
 
@@ -59,12 +71,8 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
     setError('');
     setSuccessMessage('');
     try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/`,
-      });
-      if (error) throw error;
-      setSuccessMessage('Password reset email sent! Check your inbox.');
+      const msg = await requestPasswordResetEmail(email);
+      setSuccessMessage(msg);
     } catch (err: any) {
       setError(`Failed to send reset email: ${err.message}`);
     } finally {
@@ -80,9 +88,10 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
 
     try {
       const supabase = createClient();
+      const cleanEmail = email.trim();
 
       const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
-        email,
+        email: cleanEmail,
         password,
       });
 
@@ -103,12 +112,12 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
                   'Content-Type': 'application/json',
                   Authorization: `Bearer ${publicAnonKey}`,
                 },
-                body: JSON.stringify({ email }),
+                body: JSON.stringify({ email: cleanEmail }),
               }
             );
             if (confirmResp.ok) {
               const { data: retryData, error: retryError } =
-                await supabase.auth.signInWithPassword({ email, password });
+                await supabase.auth.signInWithPassword({ email: cleanEmail, password });
               if (!retryError && retryData?.session && retryData?.user) {
                 activeSignIn = retryData;
                 activeError = null;
@@ -120,6 +129,69 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
         }
 
         if (activeError) {
+          let serverErrorMsg = '';
+          try {
+            const authResp = await fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+              credentials: 'same-origin',
+              body: JSON.stringify({ email: cleanEmail, password }),
+            });
+            const authResult = await authResp.json().catch(() => ({}));
+            if (authResp.ok && authResult.found && authResult.user && !authResult.error) {
+              const normOrgId = normalizeLoginOrgId(authResult.user.tenantId || authResult.user.organization_id);
+              const uRole = getNormalizedRole(authResult.user.role || 'standard_user', authResult.user.email || email);
+              localStorage.setItem('currentOrgId', normOrgId);
+              await initializePermissions(uRole);
+              if (destination === 'marketing' && !canAccessSpace('marketing', uRole, 'view')) {
+                throw new Error('You do not have access to Marketing Space. Contact your administrator.');
+              }
+              if (authResult.session?.access_token && authResult.session?.refresh_token) {
+                try {
+                  await supabase.auth.setSession({
+                    access_token: authResult.session.access_token,
+                    refresh_token: authResult.session.refresh_token,
+                  });
+                } catch {}
+              }
+              const appTok = authResult.appToken || (typeof authResult.token === 'string' && authResult.token.startsWith('hs1.') ? authResult.token : null);
+              if (appTok) {
+                setAppSessionToken(appTok);
+              }
+              const loggedUser: User = {
+                id: authResult.user.id,
+                email: authResult.user.email || email,
+                role: uRole,
+                full_name: authResult.user.name || email.split('@')[0],
+                avatar_url: authResult.user.avatar_url,
+                organization_id: normOrgId,
+                organizationId: normOrgId,
+              };
+              const safeCached = { ...loggedUser, name: loggedUser.full_name };
+              localStorage.setItem('prospaces_cached_user', JSON.stringify(loggedUser));
+              localStorage.setItem('prospaces_active_user', JSON.stringify(safeCached));
+              localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
+              sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
+              sessionStorage.setItem('prospaces_session_active', 'true');
+              if (destination === 'crm') {
+                window.location.href = '/';
+                return;
+              }
+              onLogin(loggedUser, authResult.token || appTok || 'authenticated-token');
+              return;
+            }
+            if (authResult?.error) {
+              serverErrorMsg = authResult.error;
+            }
+          } catch (serverAuthErr: any) {
+            if (serverAuthErr?.message?.includes('do not have access')) {
+              throw serverAuthErr;
+            }
+          }
+
+          if (serverErrorMsg) {
+            throw new Error(serverErrorMsg);
+          }
           if (activeError.message.toLowerCase().includes('email not confirmed')) {
             throw new Error('Your email is not confirmed yet. Check your inbox.');
           }
@@ -137,7 +209,7 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
         throw new Error('Invalid server response.');
       }
 
-      // Fetch profile
+      // Fetch profile with multi-tier fallback (ensure -> id -> email -> session-profile)
       let profile: any = null;
       try {
         const serverResp = await fetch(
@@ -164,45 +236,84 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
           .select('*')
           .eq('id', activeSignIn.user.id)
           .maybeSingle();
-        profile = byId;
+        if (byId) {
+          profile = byId;
+        } else if (activeSignIn.user.email) {
+          const { data: byEmail } = await supabase
+            .from('profiles')
+            .select('*')
+            .ilike('email', activeSignIn.user.email.trim())
+            .limit(1)
+            .maybeSingle();
+          if (byEmail) {
+            profile = { ...byEmail, id: activeSignIn.user.id };
+          }
+        }
       }
 
       if (!profile) {
-        throw new Error('Could not load your user profile.');
+        try {
+          const spResp = await fetch('/api/auth/session-profile', {
+            method: 'GET',
+            headers: {
+              'X-User-Token': activeSignIn.session.access_token,
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+          });
+          if (spResp.ok) {
+            const spData = await spResp.json().catch(() => ({}));
+            if (spData?.success && spData?.user) {
+              profile = {
+                id: spData.user.id || activeSignIn.user.id,
+                email: spData.user.email || activeSignIn.user.email,
+                name: spData.user.full_name || spData.user.name,
+                role: spData.user.role,
+                avatar_url: spData.user.avatar_url,
+                organization_id: spData.user.organization_id || spData.user.organizationId,
+              };
+            }
+          }
+        } catch {}
       }
 
-      // Role check for Marketing Space
-      if (profile.organization_id) localStorage.setItem('currentOrgId', profile.organization_id);
-      await initializePermissions(profile.role as UserRole);
-      if (destination === 'marketing' && !canAccessSpace('marketing', profile.role as UserRole, 'view')) {
-        throw new Error('You do not have access to Marketing Space. Contact your administrator.');
-      }
-
-      // Force password change
-      if (profile.needs_password_change) {
-        const user: User = {
+      if (!profile) {
+        profile = {
           id: activeSignIn.user.id,
           email: activeSignIn.user.email || email,
-          role: profile.role as UserRole,
-          full_name: profile.name || 'User',
-          organization_id: profile.organization_id,
-          organizationId: profile.organization_id,
+          name: activeSignIn.user.user_metadata?.name || activeSignIn.user.user_metadata?.full_name || email.split('@')[0],
+          role: activeSignIn.user.user_metadata?.role || 'standard_user',
+          organization_id: activeSignIn.user.user_metadata?.organization_id || PRIMARY_ORG_UUID,
         };
-        setPendingUser({ user, token: activeSignIn.session.access_token });
-        setShowChangePassword(true);
-        setIsLoading(false);
-        return;
+      }
+
+      const normOrgId = normalizeLoginOrgId(profile.organization_id);
+      const normalizedRole = getNormalizedRole(profile.role, activeSignIn.user.email || email);
+
+      // Role check for Marketing Space
+      localStorage.setItem('currentOrgId', normOrgId);
+      await initializePermissions(normalizedRole);
+      if (destination === 'marketing' && !canAccessSpace('marketing', normalizedRole, 'view')) {
+        throw new Error('You do not have access to Marketing Space. Contact your administrator.');
       }
 
       const user: User = {
         id: activeSignIn.user.id,
         email: activeSignIn.user.email || email,
-        role: profile.role as UserRole,
+        role: normalizedRole,
         full_name: profile.name || 'User',
         avatar_url: profile.avatar_url,
-        organization_id: profile.organization_id,
-        organizationId: profile.organization_id,
+        organization_id: normOrgId,
+        organizationId: normOrgId,
       };
+
+      // Force password change
+      if (profile.needs_password_change) {
+        setPendingUser({ user, token: activeSignIn.session.access_token });
+        setShowChangePassword(true);
+        setIsLoading(false);
+        return;
+      }
 
       // Update last_login
       try {
@@ -213,15 +324,20 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
         // non-critical
       }
 
+      try {
+        localStorage.setItem('prospaces_cached_user', JSON.stringify(user));
+        localStorage.setItem('prospaces_active_user', JSON.stringify({ ...user, name: user.full_name }));
+      } catch {}
+
+      localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
+      sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
+      sessionStorage.setItem('prospaces_session_active', 'true');
+
       // Route to destination
       if (destination === 'crm') {
         window.location.href = '/';
         return;
       }
-
-      localStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
-      sessionStorage.setItem('prospaces_keep_logged_in', keepLoggedIn ? 'true' : 'false');
-      sessionStorage.setItem('prospaces_session_active', 'true');
 
       onLogin(user, activeSignIn.session.access_token);
     } catch (err: any) {
@@ -399,7 +515,9 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
                 <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <Input
                   id="mkt-email"
+                  name="email"
                   type="email"
+                  autoComplete="email"
                   placeholder="you@company.com"
                   value={email}
                   onChange={(e) => {
@@ -411,6 +529,21 @@ export function MarketingLogin({ onLogin }: MarketingLoginProps) {
                   className="pl-10 h-12 rounded-xl border-slate-700 bg-slate-900 focus:border-rose-500 focus:ring-rose-500/20 text-base text-white placeholder:text-slate-500"
                 />
               </div>
+              {/camapbell@/i.test(email) && (
+                <p className="text-xs text-amber-300 flex items-center justify-between gap-2 pt-0.5">
+                  <span>Notice: &ldquo;camapbell&rdquo; looks misspelled.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmail(email.replace(/camapbell@/gi, 'campbell@'));
+                      setError('');
+                    }}
+                    className="underline font-medium text-rose-400 hover:text-rose-300 shrink-0"
+                  >
+                    Use campbell@
+                  </button>
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">

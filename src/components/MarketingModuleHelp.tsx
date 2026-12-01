@@ -1,10 +1,11 @@
-import { BarChart3, Globe, Mail, Target, TrendingUp, Zap } from 'lucide-react';
+import { BarChart3, Globe, Mail, Sparkles, Target, TrendingUp, Zap } from 'lucide-react';
 import { InteractiveModuleHelp } from './InteractiveModuleHelp';
 
 interface MarketingModuleHelpProps {
   userId: string;
   activeTab: string;
   onOpenDashboard: () => void;
+  onOpenAIStudio?: () => void;
   onOpenCampaigns: () => void;
   onOpenLeads: () => void;
   onOpenJourneys: () => void;
@@ -16,6 +17,7 @@ export function MarketingModuleHelp({
   userId,
   activeTab,
   onOpenDashboard,
+  onOpenAIStudio,
   onOpenCampaigns,
   onOpenLeads,
   onOpenJourneys,
@@ -52,6 +54,7 @@ export function MarketingModuleHelp({
       ]}
       actions={[
         { label: 'Open Dashboard', icon: BarChart3, variant: 'outline', onClick: onOpenDashboard },
+        ...(onOpenAIStudio ? [{ label: 'Open AI Studio', icon: Sparkles, variant: 'outline' as const, onClick: onOpenAIStudio }] : []),
         { label: 'Open Campaigns', icon: Mail, variant: 'outline', onClick: onOpenCampaigns },
         { label: 'Open Lead Scoring', icon: Target, variant: 'outline', onClick: onOpenLeads },
         { label: 'Open Journeys', icon: Zap, variant: 'outline', onClick: onOpenJourneys },

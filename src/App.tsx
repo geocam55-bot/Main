@@ -116,6 +116,15 @@ const InteriorFinishingPlanner = lazyNamed(() => import('./components/planners/I
 
 export type UserRole = 'standard_user' | 'manager' | 'director' | 'admin' | 'super_admin' | 'marketing' | 'designer' | 'Picker' | 'Driver' | 'Dispatcher';
 
+function normalizeAppUserRole(rawRole: unknown, email?: string): UserRole {
+  const raw = String(rawRole || '').trim();
+  const lower = raw.toLowerCase();
+  if (lower === 'dispatcher') return 'Dispatcher';
+  if (lower === 'driver') return 'Driver';
+  if (lower === 'picker') return 'Picker';
+  return getNormalizedRole(rawRole, email);
+}
+
 export interface User {
   id: string;
   email: string;
@@ -691,17 +700,57 @@ export function AppContent() {
   const loadUserData = async (supabaseUser: SupabaseUser, isInitialLoad = true) => {
     const safetyTimer = setTimeout(() => setLoading(false), 8000);
     try {
-      let profile = null;
+      let profile: any = null;
       try {
-        const { data, error } = await supabase
+        const { data: profById, error } = await supabase
           .from('profiles')
           .select('id, email, role, organization_id, manager_id, needs_password_change, name, avatar_url')
           .eq('id', supabaseUser.id)
-          .single();
-        if (error || !data) throw error || new Error('No profile data');
-        profile = data;
+          .maybeSingle();
+        if (!error && profById) {
+          profile = profById;
+        } else if (supabaseUser.email) {
+          const { data: profByEmail } = await supabase
+            .from('profiles')
+            .select('id, email, role, organization_id, manager_id, needs_password_change, name, avatar_url')
+            .ilike('email', supabaseUser.email)
+            .limit(1)
+            .maybeSingle();
+          if (profByEmail) {
+            profile = { ...profByEmail, id: supabaseUser.id };
+          }
+        }
       } catch (err) {
-        console.warn('Profile fetch failed in App.tsx, attempting KV store lookup for:', supabaseUser.email);
+        console.warn('Direct profile lookup failed in App.tsx:', err);
+      }
+
+      if (!profile) {
+        try {
+          const headers = await getServerHeaders();
+          const resp = await fetch('/api/auth/session-profile', {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+          });
+          if (resp.ok) {
+            const spData = await resp.json().catch(() => ({}));
+            if (spData?.success && spData?.user) {
+              profile = {
+                id: spData.user.id || supabaseUser.id,
+                email: spData.user.email || supabaseUser.email,
+                role: spData.user.role,
+                name: spData.user.full_name || spData.user.name,
+                avatar_url: spData.user.avatar_url,
+                organization_id: spData.user.organization_id || spData.user.organizationId,
+                manager_id: null,
+                needs_password_change: false,
+              };
+            }
+          }
+        } catch {}
+      }
+
+      if (!profile) {
         let kvUser: any = null;
         try {
           if (supabaseUser.email) {
@@ -719,7 +768,6 @@ export function AppContent() {
                 .maybeSingle();
               if (userData && userData.value) {
                 kvUser = userData.value;
-                console.log('Successfully found user details in KV store for App.tsx:', kvUser);
               }
             }
           }
@@ -727,50 +775,29 @@ export function AppContent() {
           console.error('Failed to resolve user from KV store in App.tsx fallback:', kvErr);
         }
 
+        const preservedRole =
+          user &&
+          user.email &&
+          supabaseUser.email &&
+          user.email.toLowerCase().trim() === supabaseUser.email.toLowerCase().trim()
+            ? user.role
+            : undefined;
+
         profile = {
           id: supabaseUser.id,
           email: supabaseUser.email,
-          role: kvUser?.role || supabaseUser.user_metadata?.role || user?.role || 'admin',
+          role: kvUser?.role || supabaseUser.user_metadata?.role || preservedRole || 'standard_user',
           name: kvUser?.name || supabaseUser.user_metadata?.name || supabaseUser.user_metadata?.full_name || user?.full_name || supabaseUser.email?.split('@')[0],
           avatar_url: kvUser?.avatar_url || supabaseUser.user_metadata?.avatar_url || user?.avatar_url,
           organization_id: normalizeOrgId(kvUser?.organizationId || supabaseUser.user_metadata?.organization_id || user?.organization_id),
           manager_id: null,
           needs_password_change: false,
         };
-
-        // Proactively insert fallback profile into database profiles table to restore RLS functionality
-        try {
-          let dbOrgId: string | null = null;
-          if (profile.organization_id) {
-            const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-            if (uuidPattern.test(profile.organization_id)) {
-              dbOrgId = profile.organization_id;
-            } else {
-              const { data: defaultOrg } = await supabase
-                .from('organizations')
-                .select('id')
-                .eq('name', 'ProSpaces CRM')
-                .maybeSingle();
-              if (defaultOrg) {
-                dbOrgId = defaultOrg.id;
-                profile.organization_id = dbOrgId;
-              }
-            }
-          }
-          await supabase.from('profiles').insert({
-            id: profile.id,
-            email: profile.email,
-            name: profile.name,
-            role: profile.role,
-            organization_id: dbOrgId,
-            status: 'active'
-          });
-        } catch (dbErr) {
-          console.error('Proactive profile insert failed:', dbErr);
-        }
       }
 
       if (profile) {
+        const normalizedRole = normalizeAppUserRole(profile.role, profile.email || supabaseUser.email);
+        profile.role = normalizedRole;
         // Check if user needs to change password
         if (profile.needs_password_change === true) {
           setShowChangePassword(true);
@@ -939,8 +966,10 @@ export function AppContent() {
       localStorage.setItem('currentOrgId', orgId);
     }
 
+    const normalizedRole = normalizeAppUserRole(user.role, user.email);
     const normalizedUser: User = {
       ...user,
+      role: normalizedRole,
       organization_id: orgId,
       organizationId: orgId,
     };

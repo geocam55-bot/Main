@@ -263,4 +263,23 @@ describe('space-based permissions', () => {
     expect(canAccessSpace('marketing', 'standard_user', 'view')).toBe(false);
     expect(canView('marketing', 'standard_user')).toBe(false);
   });
+
+  it('does not let a cached super_admin email in localStorage corrupt getNormalizedRole or module permissions', () => {
+    localStorage.setItem(
+      'prospaces_cached_user',
+      JSON.stringify({ email: 'superadmin@prospaces.com', role: 'super_admin' })
+    );
+
+    refreshPermissionsFromStorage();
+
+    expect(getNormalizedRole('standard_user')).toBe('standard_user');
+    expect(getNormalizedRole('Admin')).toBe('admin');
+    expect(canView('marketing', 'standard_user')).toBe(false);
+    expect(canView('marketing', 'admin')).toBe(true);
+    expect(canView('reports', 'admin')).toBe(true);
+    expect(canView('marketing', 'marketing')).toBe(true);
+    expect(canView('reports', 'marketing')).toBe(true);
+    expect(canView('dashboard', 'marketing')).toBe(true);
+    expect(canView('contacts', 'marketing')).toBe(true);
+  });
 });

@@ -527,8 +527,10 @@ export async function setOrgMode(organizationId: string, userMode: OrgUserMode):
 // ─── Environment Settings (System & Tenant) ──────────────────────────────────
 
 const SECRET_KEY_NAMES = new Set([
+  'SYSTEM_SMTP_PASS',
   'SYSTEM_SMTP_PASSWORD',
   'SMTP_PASS',
+  'SMTP_PASSWORD',
   'GEMINI_API_KEY',
   'GOOGLE_MAPS_PLATFORM_KEY',
   'AZURE_CLIENT_SECRET',

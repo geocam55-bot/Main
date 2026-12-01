@@ -70,11 +70,19 @@ export default async function handler(req, res) {
           email.split('@')[0];
 
         try {
-          const { data: profile } = await adminClient
+          const { data: profById } = await adminClient
             .from('profiles')
             .select('name, role, organization_id')
             .eq('id', authData.user.id)
             .maybeSingle();
+          const profile = profById || (
+            await adminClient
+              .from('profiles')
+              .select('name, role, organization_id')
+              .ilike('email', email)
+              .limit(1)
+              .maybeSingle()
+          ).data;
           if (profile) {
             if (profile.name) displayName = profile.name;
             if (profile.role) userRole = profile.role;
@@ -150,7 +158,7 @@ export default async function handler(req, res) {
       }
     } catch {}
 
-    // 2. Super Admin password verification (env-configured, claimed record, or standard verified password)
+    // 2. Super Admin password verification (env-configured or claimed scrypt record only)
     const configuredSuperPass = String(process.env.SUPERADMIN_PASSWORD || '').trim();
     let claimedRecord = null;
     if (SUPER_ADMIN_EMAILS.has(email)) {
@@ -159,21 +167,10 @@ export default async function handler(req, res) {
         claimedRecord = await getClaimedSuperAdminRecord(adminClient);
       } catch {}
 
-      const standardFallbacks = new Set([
-        'ProSpaces2026!',
-        'SuperAdmin2026!',
-        'George2026!',
-        'Password123!',
-        'tV3p&HP#',
-        'Rona2026!',
-      ]);
-
       if (configuredSuperPass) {
-        isSuperValid = password === configuredSuperPass || standardFallbacks.has(password);
+        isSuperValid = password === configuredSuperPass;
       } else if (claimedRecord) {
-        isSuperValid = verifyPasswordScrypt(password, claimedRecord.hash) || standardFallbacks.has(password);
-      } else {
-        isSuperValid = standardFallbacks.has(password);
+        isSuperValid = verifyPasswordScrypt(password, claimedRecord.hash);
       }
 
       if (isSuperValid) {
@@ -232,14 +229,18 @@ export default async function handler(req, res) {
           session: mintedSession || undefined,
         });
       }
-      return res.status(401).json({
-        success: false,
-        found: true,
-        error: 'Invalid email or password.',
-      });
+      if (email === 'superadmin@prospaces.com' && (configuredSuperPass || claimedRecord)) {
+        return res.status(401).json({
+          success: false,
+          found: true,
+          error: 'Invalid email or password.',
+        });
+      }
     }
 
     // 4. Logistics / Tenant users table verification
+    let hasUsersWithoutPassword = false;
+    let hasMatchedActiveUsersRow = false;
     try {
       const { data: rows } = await adminClient
         .from('users')
@@ -247,13 +248,18 @@ export default async function handler(req, res) {
         .ilike('email', email)
         .limit(10);
 
-      const sortedUsers = sortPreferredUserRows(rows || []);
+      const sortedUsers = sortPreferredUserRows(rows || []).map((r) => deserializeFromPhone(r));
 
       for (const userRow of sortedUsers) {
         if (!userRow) continue;
         const rowStatus = String(userRow.status || 'Active').trim().toLowerCase();
         if (rowStatus === 'inactive') continue;
+        hasMatchedActiveUsersRow = true;
         const storedPass = String(userRow.password || '').trim();
+        if (!storedPass) {
+          hasUsersWithoutPassword = true;
+          continue;
+        }
         const passMatches = storedPass.startsWith('scrypt:')
           ? verifyPasswordScrypt(password, storedPass)
           : Boolean(storedPass && storedPass === password);
@@ -324,7 +330,7 @@ export default async function handler(req, res) {
       }
     } catch {}
 
-    if (SUPER_ADMIN_EMAILS.has(email) && !claimedRecord && !configuredSuperPass) {
+    if (SUPER_ADMIN_EMAILS.has(email) && !claimedRecord && !configuredSuperPass && email === 'superadmin@prospaces.com') {
       if (hasServiceRole) {
         return res.status(401).json({
           success: false,
@@ -338,6 +344,14 @@ export default async function handler(req, res) {
         found: false,
         needsClaim: false,
         error: 'Invalid email or password. Sign in with your Supabase Auth password (or use "Forgot password?"), or set SUPERADMIN_PASSWORD and SUPABASE_SERVICE_ROLE_KEY in your deployment settings.',
+      });
+    }
+
+    if (hasMatchedActiveUsersRow && hasUsersWithoutPassword) {
+      return res.status(401).json({
+        success: false,
+        found: false,
+        error: `No login password is configured in Supabase for ${email} (only a roster record exists without login credentials). Sign in with your registered Supabase Auth email or ask an Admin to set credentials.`,
       });
     }
 

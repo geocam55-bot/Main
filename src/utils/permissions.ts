@@ -31,16 +31,9 @@ export interface SpaceDefinition {
 export const ALL_ROLES: UserRole[] = ['super_admin', 'admin', 'director', 'manager', 'marketing', 'designer', 'standard_user'];
 
 export function getNormalizedRole(role: any, email?: string): UserRole {
-  let targetEmail = email;
-  if (!targetEmail && typeof localStorage !== 'undefined') {
-    try {
-      const active = JSON.parse(localStorage.getItem('prospaces_active_user') || localStorage.getItem('prospaces_cached_user') || '{}');
-      targetEmail = active.email;
-    } catch {}
-  }
-  if (targetEmail) {
-    const normEmail = String(targetEmail).toLowerCase();
-    if (normEmail.includes('george.campbell') || normEmail.includes('geocam') || normEmail.includes('superadmin') || normEmail.includes('ronadartmouth') || normEmail.includes('ronaatlantic')) {
+  if (email) {
+    const normEmail = String(email).toLowerCase().trim();
+    if (normEmail === 'superadmin@prospaces.com' || normEmail === 'george.campbell@prospaces.com' || normEmail === 'geocam55@gmail.com') {
       return 'super_admin';
     }
   }
@@ -464,7 +457,16 @@ function permissionsMatch(a: Permission, b: Permission): boolean {
   return a.visible === b.visible && a.add === b.add && a.change === b.change && a.delete === b.delete;
 }
 
+function ensurePermissionsSeeded() {
+  if (spacePermissionsCache.size === 0 || permissionsCache.size === 0) {
+    seedDefaultSpacePermissions();
+    rebuildPermissionsCache();
+    loadFromLocalStorage();
+  }
+}
+
 function getGuardedPermission(module: string, role: UserRole): Permission {
+  ensurePermissionsSeeded();
   const normRole = getNormalizedRole(role);
   if (normRole === 'super_admin' || normRole === 'admin') {
     return permissionsCache.get(permissionKey(module, normRole)) ?? getRoleCapabilityPermission(module, normRole);
@@ -892,6 +894,7 @@ export function refreshPermissionsFromStorage() {
 }
 
 export function getSpacePermission(spaceId: SpaceId, role: UserRole): Permission {
+  ensurePermissionsSeeded();
   const normRole = getNormalizedRole(role);
   if (normRole === 'super_admin' || normRole === 'admin') {
     return accessLevelToPermission('full');
@@ -900,22 +903,11 @@ export function getSpacePermission(spaceId: SpaceId, role: UserRole): Permission
 }
 
 export function canAccessSpace(spaceId: SpaceId, role: UserRole, requiredLevel: 'view' | 'full' = 'view'): boolean {
+  ensurePermissionsSeeded();
   const normRole = getNormalizedRole(role);
   if (normRole === 'super_admin' || normRole === 'admin') {
     return true;
   }
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const cached = localStorage.getItem('prospaces_cached_user') || localStorage.getItem('prospaces_active_user');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const email = (parsed.email || '').toLowerCase();
-        if (email.includes('george.campbell') || email.includes('geocam') || email.includes('superadmin') || email.includes('ronadartmouth') || email.includes('ronaatlantic')) {
-          return true;
-        }
-      }
-    }
-  } catch {}
   const spacePermission = getSpacePermission(spaceId, normRole);
   const accessLevel = permissionToAccessLevel(spacePermission);
 

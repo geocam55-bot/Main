@@ -20,6 +20,7 @@ import { createClient, getSupabaseUrl } from '../../utils/supabase/client';
 import { publicAnonKey } from '../../utils/supabase/info';
 import { ChangePasswordDialog } from '../ChangePasswordDialog';
 import { canAccessSpace, initializePermissions } from '../../utils/permissions';
+import { requestPasswordResetEmail } from '../../utils/forgot-password-client';
 import type { User, UserRole } from '../../App';
 
 type LoginDestination = 'insights' | 'crm';
@@ -58,12 +59,8 @@ export function InsightsLogin({ onLogin }: InsightsLoginProps) {
     setError('');
     setSuccessMessage('');
     try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/`,
-      });
-      if (error) throw error;
-      setSuccessMessage('Password reset email sent! Check your inbox.');
+      const msg = await requestPasswordResetEmail(email);
+      setSuccessMessage(msg);
     } catch (err: any) {
       setError(`Failed to send reset email: ${err.message}`);
     } finally {

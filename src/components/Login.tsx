@@ -18,6 +18,7 @@ import { ensureUserProfile } from '../utils/ensure-profile';
 import { Logo } from './Logo';
 import { FREE_ACCOUNT_BILLING_SUPPORT_EMAIL } from '../config/scoped-email';
 import { setAppSessionToken } from '../utils/server-headers';
+import { requestPasswordResetEmail } from '../utils/forgot-password-client';
 
 const PRIMARY_ORG_UUID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
 
@@ -101,17 +102,8 @@ export function Login({ onLogin, onBack }: LoginProps) {
     setSuccessMessage('');
 
     try {
-      const supabase = createClient();
-      
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/`,
-      });
-
-      if (error) {
-        throw error;
-      }
-
-      setSuccessMessage('✅ Password reset email sent! Please check your inbox (and spam folder) for the reset link.');
+      const msg = await requestPasswordResetEmail(email);
+      setSuccessMessage(msg);
       setShowForgotPassword(false);
     } catch (err: any) {
       setError(`Failed to send password reset email: ${err.message}`);
@@ -149,10 +141,11 @@ export function Login({ onLogin, onBack }: LoginProps) {
         if (signInError.message.includes('Invalid login credentials')) {
           // Check if user exists in profiles table (regardless of Auth status)
           try {
-            const { data: existingProfile, error: profileCheckError } = await supabase
+            const { data: existingProfile } = await supabase
               .from('profiles')
               .select('id, email, email_confirmed')
-              .eq('email', email)
+              .ilike('email', email.trim())
+              .limit(1)
               .maybeSingle();
             
             if (existingProfile) {
@@ -166,14 +159,14 @@ export function Login({ onLogin, onBack }: LoginProps) {
                   {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${publicAnonKey}` },
-                    body: JSON.stringify({ email }),
+                    body: JSON.stringify({ email: email.trim() }),
                     signal: controller.signal,
                   }
                 );
                 clearTimeout(timeoutId);
                 if (confirmResp.ok) {
                   // Retry sign-in after confirming email
-                  const { data: retryData, error: retryError } = await supabase.auth.signInWithPassword({ email, password });
+                  const { data: retryData, error: retryError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
                   if (!retryError && retryData?.session && retryData?.user) {
                     Object.assign(signInData || {}, retryData);
                     throw { __retrySuccess: true, signInData: retryData };
@@ -194,7 +187,7 @@ export function Login({ onLogin, onBack }: LoginProps) {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
               credentials: 'same-origin',
-              body: JSON.stringify({ email: email.trim(), password: password.trim() })
+              body: JSON.stringify({ email: email.trim(), password })
             });
             const authResult = await authResp.json().catch(() => ({}));
             if (authResp.ok && authResult.found && authResult.user && !authResult.error) {
@@ -292,7 +285,7 @@ export function Login({ onLogin, onBack }: LoginProps) {
         // Fall back gracefully
       }
 
-      // Fallback 1: fetch profile directly from client
+      // Fallback 1: fetch profile directly from client (id -> ilike email)
       if (!profile) {
         try {
           const { data: clientProfile } = await supabase
@@ -300,11 +293,23 @@ export function Login({ onLogin, onBack }: LoginProps) {
             .select('*')
             .eq('id', signInData.user.id)
             .maybeSingle();
-          profile = clientProfile;
+          if (clientProfile) {
+            profile = clientProfile;
+          } else if (signInData.user.email) {
+            const { data: byEmail } = await supabase
+              .from('profiles')
+              .select('*')
+              .ilike('email', signInData.user.email.trim())
+              .limit(1)
+              .maybeSingle();
+            if (byEmail) {
+              profile = { ...byEmail, id: signInData.user.id };
+            }
+          }
         } catch (_) {}
       }
 
-      // Fallback 2: ensure profile exists using ensureUserProfile helper
+      // Fallback 2: ensure profile exists using ensureUserProfile helper or /api/auth/session-profile
       if (!profile) {
         try {
           profile = await ensureUserProfile(signInData.user.id);
@@ -313,13 +318,39 @@ export function Login({ onLogin, onBack }: LoginProps) {
         }
       }
 
+      if (!profile) {
+        try {
+          const spResp = await fetch('/api/auth/session-profile', {
+            method: 'GET',
+            headers: {
+              'X-User-Token': signInData.session.access_token,
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+          });
+          if (spResp.ok) {
+            const spData = await spResp.json().catch(() => ({}));
+            if (spData?.success && spData?.user) {
+              profile = {
+                id: spData.user.id || signInData.user.id,
+                email: spData.user.email || signInData.user.email,
+                name: spData.user.full_name || spData.user.name,
+                role: spData.user.role,
+                avatar_url: spData.user.avatar_url,
+                organization_id: spData.user.organization_id || spData.user.organizationId,
+              };
+            }
+          }
+        } catch {}
+      }
+
       // Fallback 3: construct fallback profile from auth user metadata
       if (!profile) {
         profile = {
           id: signInData.user.id,
-          email: signInData.user.email || email,
-          name: signInData.user.user_metadata?.name || signInData.user.user_metadata?.full_name || email.split('@')[0],
-          role: signInData.user.user_metadata?.role || 'admin',
+          email: signInData.user.email || email.trim(),
+          name: signInData.user.user_metadata?.name || signInData.user.user_metadata?.full_name || email.trim().split('@')[0],
+          role: signInData.user.user_metadata?.role || 'standard_user',
           organization_id: signInData.user.user_metadata?.organization_id || '34638283-7b3d-47e2-bec8-a9e600e28c4a',
         };
       }

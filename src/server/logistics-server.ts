@@ -10,6 +10,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   SUPER_ADMIN_EMAILS,
   getClaimedSuperAdminRecord,
+  hashPasswordScrypt,
   setAppSessionCookie,
   signAppSessionToken,
   verifyPasswordScrypt,
@@ -18,6 +19,22 @@ import {
   resolveLogisticsCaller,
   sortPreferredUserRows,
 } from "../../api/_lib/tenantHelper.js";
+import {
+  getSmtpConfig,
+  loadSmtpConfigFromSupabase,
+  resolveSmtpConfig,
+  sendSystemEmail,
+  verifySmtpTransport,
+  type SendEmailOptions,
+} from "./smtp-helper";
+export {
+  getSmtpConfig,
+  loadSmtpConfigFromSupabase,
+  resolveSmtpConfig,
+  sendSystemEmail,
+  verifySmtpTransport,
+  type SendEmailOptions,
+};
 // dotenv config removed
 
 let aiClient: GoogleGenAI | null = null;
@@ -1316,13 +1333,6 @@ ALTER TABLE api_connections ADD COLUMN IF NOT EXISTS retry_count integer DEFAULT
 
 `;
 
-export interface SendEmailOptions {
-  to: string;
-  subject: string;
-  html: string;
-  text?: string;
-  from?: string;
-}
 
 export interface TenantBranding {
   tenantId: string;
@@ -1523,35 +1533,6 @@ export function buildTenantDeliveryEmailHtml(params: {
   `;
 }
 
-export function getSmtpConfig() {
-  let smtpHost = (process.env.SMTP_HOST || process.env.SYSTEM_SMTP_HOST || "").trim().replace(/^['"\\\'\\\"]+|['"\\\'\\\"]+$/g, '');
-  const smtpUser = (process.env.SMTP_USER || process.env.SYSTEM_SMTP_USERNAME || process.env.SYSTEM_SMTP_USER || process.env.SMTP_EMAIL || "").trim().replace(/^['"\\\'\\\"]+|['"\\\'\\\"]+$/g, '');
-  const smtpPass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.SYSTEM_SMTP_PASSWORD || "").trim().replace(/^['"\\\'\\\"]+|['"\\\'\\\"]+$/g, '');
-  let smtpPort = parseInt((process.env.SMTP_PORT || process.env.SYSTEM_SMTP_PORT || "587").trim().replace(/^['"\\\'\\\"]+|['"\\\'\\\"]+$/g, ''), 10);
-  const smtpEmail = (process.env.SMTP_EMAIL || smtpUser || "").trim().replace(/^['"\\\'\\\"]+|['"\\\'\\\"]+$/g, '');
-  const smtpFrom = (process.env.SMTP_FROM || process.env.SMTP_FROM_EMAIL || (smtpEmail ? `ProSpaces Support <${smtpEmail}>` : "ProSpaces Logistics <support@prospacescrm.ca>")).trim().replace(/^['"\\\'\\\"]+|['"\\\'\\\"]+$/g, '');
-
-  if (smtpPort === 485) {
-    smtpPort = 465;
-  } else if (smtpPort === 585) {
-    smtpPort = 587;
-  }
-
-  // Auto-correct common misconfigured hostnames for IONOS
-  if (smtpHost && (smtpHost.toLowerCase() === "smtp.ionos.ca" || smtpHost.toLowerCase() === "ionos.ca" || smtpHost.toLowerCase() === "mail.ionos.ca" || smtpHost.toLowerCase() === "ionos.com")) {
-    smtpHost = "smtp.ionos.com";
-  } else if (!smtpHost && (smtpUser.toLowerCase().includes("ionos") || smtpFrom.toLowerCase().includes("ionos"))) {
-    smtpHost = "smtp.ionos.com";
-  }
-
-  const isConfigured = !!(smtpHost && smtpUser && smtpPass);
-  return { smtpHost, smtpUser, smtpPass, smtpPort, smtpEmail, smtpFrom, isConfigured };
-}
-
-/**
- * Robust helper to resolve the public-facing application base URL for external emails and links.
- * Prioritizes public Cloud / production domain over internal container localhost addresses.
- */
 export function resolveAppBaseUrl(req?: any): string {
   const envUrl = (
     process.env.APP_URL ||
@@ -1615,92 +1596,34 @@ export function resolveAppBaseUrl(req?: any): string {
   return "https://ais-dev-npwbfu6x7fl7e7s5fjpce7-546909315029.us-west2.run.app";
 }
 
-export async function sendSystemEmail(options: SendEmailOptions): Promise<{
-  success: boolean;
-  transport: string;
-  messageId?: string;
-  error?: string;
-}> {
-  const config = getSmtpConfig();
-  if (!config.isConfigured) {
-    console.warn(`[SMTP Warning] SMTP not configured. Missing required credentials. Simulating delivery to ${options.to}`);
-    return {
-      success: true,
-      transport: "SIMULATED_LOCAL_DISPATCH",
-      error: "SMTP credentials not configured on server. Email was logged locally."
-    };
+const forgotPasswordAttempts = new Map<string, number[]>();
+
+function generateTemporaryPassword(): string {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghijkmnopqrstuvwxyz";
+  const digits = "23456789";
+  const special = "!@#$%&*";
+  const all = upper + lower + digits;
+  const pick = (pool: string) => pool.charAt(crypto.randomInt(0, pool.length));
+  const chars = [
+    "P",
+    "S",
+    pick(special),
+    pick(upper),
+    pick(lower),
+    pick(digits),
+    pick(all),
+    pick(all),
+    pick(all),
+    pick(all),
+    pick(all),
+    pick(special),
+  ];
+  for (let i = chars.length - 1; i > 2; i--) {
+    const j = crypto.randomInt(2, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
   }
-
-  try {
-    const nodemailer = await import("nodemailer");
-    const senderEmail = (options.from || config.smtpFrom || config.smtpUser).replace(/.*<([^>]+)>.*/, '$1').trim();
-    const portsToTry = config.smtpPort === 465 ? [465, 587] : [587, 465];
-    let sendResult: any = null;
-    let lastError: any = null;
-
-    for (const port of portsToTry) {
-      const isSecure = port === 465;
-      try {
-        const transporter = nodemailer.createTransport({
-          host: config.smtpHost,
-          port: port,
-          secure: isSecure,
-          auth: {
-            user: config.smtpUser,
-            pass: config.smtpPass
-          },
-          tls: {
-            rejectUnauthorized: false
-          },
-          connectionTimeout: 8000,
-          greetingTimeout: 6000,
-          socketTimeout: 12000
-        });
-
-        const info = await transporter.sendMail({
-          from: options.from || config.smtpFrom,
-          sender: senderEmail,
-          replyTo: senderEmail,
-          envelope: {
-            from: senderEmail,
-            to: [options.to]
-          },
-          to: options.to,
-          subject: options.subject,
-          text: options.text || options.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
-          html: options.html,
-          headers: {
-            'X-Auto-Response-Suppress': 'OOF, AutoReply',
-            'Precedence': 'bulk'
-          }
-        });
-
-        sendResult = info;
-        break;
-      } catch (err) {
-        lastError = err;
-        console.warn(`[sendSystemEmail] Port ${port} failed, testing next port:`, err.message || err);
-      }
-    }
-
-    if (!sendResult) {
-      throw lastError || new Error("Failed connecting to SMTP transport on all ports.");
-    }
-
-    console.log(`[SMTP Success] Email successfully dispatched to ${options.to}. MessageId: ${sendResult.messageId}`);
-    return {
-      success: true,
-      transport: "SMTP_LIVE_TRANSPORT",
-      messageId: sendResult.messageId
-    };
-  } catch (err: any) {
-    console.error(`[SMTP Error] Failed sending email to ${options.to}:`, err);
-    return {
-      success: false,
-      transport: "SMTP_FAILED",
-      error: err.message || String(err)
-    };
-  }
+  return chars.join("");
 }
 
 export function registerLogisticsServer(app: any) {
@@ -2230,7 +2153,7 @@ app.use((req, res, next) => {
         try {
           const { data: linkData, error: linkErr } = await withTimeout(
             adminSb.auth.admin.generateLink({ type: "magiclink", email: targetEmail }),
-            1200
+            5000
           ).catch(() => ({ data: null, error: true } as any));
           const hashedToken = linkData?.properties?.hashed_token;
           if (linkErr || !hashedToken) return null;
@@ -2260,29 +2183,43 @@ app.use((req, res, next) => {
         return null;
       };
 
-      // 0. Check Supabase Auth directly when email & password are provided
-      if (supabase && password) {
+      // 0. Check Supabase Auth directly via ephemeral anon client (never mutate shared service-role singleton)
+      if (password) {
         try {
+          const authUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim();
+          const authAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || FALLBACK_SUPABASE_ANON_KEY).trim();
+          const ephemAuthClient = createClient(authUrl, authAnonKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
           const { data: sbAuth, error: sbErr } = await withTimeout(
-            supabase.auth.signInWithPassword({ email: normEmail, password: String(password).trim() }),
-            2500
+            ephemAuthClient.auth.signInWithPassword({ email: normEmail, password: String(password) }),
+            8000
           ).catch(() => ({ data: null, error: true } as any));
           if (!sbErr && sbAuth?.session?.access_token && sbAuth?.user) {
             let dbProf: any = null;
-            try {
-              const { data: profData } = await withTimeout(
-                supabase.from("profiles").select("*").eq("id", sbAuth.user.id).maybeSingle(),
-                1500
-              ).catch(() => ({ data: null } as any));
-              dbProf = profData;
-            } catch {}
+            if (supabase) {
+              try {
+                const { data: profById } = await withTimeout(
+                  supabase.from("profiles").select("*").eq("id", sbAuth.user.id).maybeSingle(),
+                  2500
+                ).catch(() => ({ data: null } as any));
+                dbProf = profById;
+                if (!dbProf) {
+                  const { data: profByEmail } = await withTimeout(
+                    supabase.from("profiles").select("*").ilike("email", normEmail).limit(1).maybeSingle(),
+                    2500
+                  ).catch(() => ({ data: null } as any));
+                  dbProf = profByEmail;
+                }
+              } catch {}
+            }
             const isSuper = SUPER_ADMIN_EMAILS.has(normEmail);
-            let resolvedRole = String(dbProf?.role || (isSuper ? "super_admin" : (sbAuth.user.user_metadata?.role || "User"))).trim();
+            let resolvedRole = String(dbProf?.role || (isSuper ? "super_admin" : (sbAuth.user.user_metadata?.role || "standard_user"))).trim();
             let resolvedRoles: string[] | undefined = undefined;
             let orgId = normalizeOrgId(
               dbProf?.organization_id || sbAuth.user.user_metadata?.organization_id || sbAuth.user.user_metadata?.organizationId
             );
-            if (!isSuper && (!resolvedRole || resolvedRole === "standard_user" || resolvedRole.toLowerCase() === "user")) {
+            if (!isSuper && supabase && (!resolvedRole || resolvedRole === "standard_user" || resolvedRole.toLowerCase() === "user")) {
               try {
                 const { data: logRows } = await withTimeout(
                   supabase.from("users").select("*").ilike("email", normEmail).limit(10),
@@ -2341,7 +2278,7 @@ app.use((req, res, next) => {
         } catch {}
       }
 
-      // Fast-path 1: Super Admin (including geocam55@gmail.com)
+      // Fast-path 1: Super Admin (verified only via SUPERADMIN_PASSWORD or server-stored scrypt hash)
       if (
         SUPER_ADMIN_EMAILS.has(normEmail) ||
         normEmail === "superadmin"
@@ -2353,228 +2290,149 @@ app.use((req, res, next) => {
         let isValidSuperPass = false;
         let needsClaim = false;
 
-        const standardFallbacks = new Set([
-          'ProSpaces2026!',
-          'SuperAdmin2026!',
-          'George2026!',
-          'Password123!',
-          'tV3p&HP#',
-          'Rona2026!',
-        ]);
-
         if (configuredSuperPass) {
-          isValidSuperPass = Boolean(inputPassword && (inputPassword === configuredSuperPass || standardFallbacks.has(inputPassword)));
+          isValidSuperPass = Boolean(inputPassword && inputPassword === configuredSuperPass);
         } else if (claimedRecord) {
-          isValidSuperPass = Boolean(inputPassword && (verifyPasswordScrypt(inputPassword, claimedRecord.hash) || standardFallbacks.has(inputPassword)));
-        } else {
-          isValidSuperPass = Boolean(inputPassword && standardFallbacks.has(inputPassword));
-          needsClaim = false;
+          isValidSuperPass = Boolean(inputPassword && verifyPasswordScrypt(inputPassword, claimedRecord.hash));
+        } else if (normEmail === "superadmin" || normEmail === "superadmin@prospaces.com") {
+          needsClaim = true;
         }
 
-        if (!inputPassword || !isValidSuperPass) {
+        if (isValidSuperPass) {
+          const targetEmail = normEmail === "superadmin" ? "superadmin@prospaces.com" : normEmail;
+          const realProfile = await resolveRealProfileByEmail(supabase, targetEmail);
+          const mintedSession = await mintSupabaseSessionForEmail(supabase, targetEmail);
+
+          const resolvedId = realProfile?.id || mintedSession?.user?.id || "USR-SUPER-ADMIN-01";
+          const resolvedOrgId = normalizeOrgId(
+            realProfile?.organization_id ||
+            mintedSession?.user?.user_metadata?.organization_id ||
+            mintedSession?.user?.user_metadata?.organizationId
+          );
+          const resolvedName = realProfile?.name || (targetEmail === "superadmin@prospaces.com" ? "ProSpaces Super Admin" : "George Campbell");
+          const resolvedRole = realProfile?.role || "super_admin";
+
+          const superUser = {
+            id: resolvedId,
+            tenantId: resolvedOrgId,
+            organization_id: resolvedOrgId,
+            name: resolvedName,
+            full_name: resolvedName,
+            avatar_url: realProfile?.avatar_url,
+            email: realProfile?.email || targetEmail,
+            role: resolvedRole,
+            associatedStoreId: "RONA-03510",
+            phone: "(902) 476-8800",
+            status: "Active"
+          };
+          const signedToken = signAppSessionToken({
+            sub: superUser.id,
+            email: superUser.email,
+            role: String(superUser.role),
+            organizationId: resolvedOrgId
+          });
+          if (signedToken) {
+            setAppSessionCookie(res, signedToken, req);
+          }
+          return res.json({
+            supabaseActive: true,
+            found: true,
+            user: superUser,
+            token: mintedSession?.access_token || signedToken || undefined,
+            appToken: signedToken || undefined,
+            session: mintedSession || undefined,
+            tenant: {
+              id: resolvedOrgId,
+              name: "RONA Atlantic",
+              code: "RONA",
+              description: "Organization workspace",
+              logoBadge: "🏢",
+              regionalFocus: "Atlantic Canada",
+              primaryColor: "blue"
+            }
+          });
+        }
+
+        if (needsClaim || normEmail === "superadmin" || normEmail === "superadmin@prospaces.com") {
           return res.status(401).json({
             supabaseActive: true,
             found: !needsClaim,
             needsClaim,
             error: needsClaim
-              ? "Super Admin password is not set yet or does not match. Use the setup form to claim your Super Admin password."
-              : "Invalid SuperAdmin password entry."
+              ? "Super Admin password is not set yet. Use the setup button below to set your Super Admin password."
+              : "Incorrect password. Please try again."
           });
         }
-
-        const targetEmail = normEmail === "superadmin" ? "superadmin@prospaces.com" : normEmail;
-        const realProfile = await resolveRealProfileByEmail(supabase, targetEmail);
-        const mintedSession = await mintSupabaseSessionForEmail(supabase, targetEmail);
-
-        const resolvedId = realProfile?.id || mintedSession?.user?.id || "USR-SUPER-ADMIN-01";
-        const resolvedOrgId = normalizeOrgId(
-          realProfile?.organization_id ||
-          mintedSession?.user?.user_metadata?.organization_id ||
-          mintedSession?.user?.user_metadata?.organizationId
-        );
-        const resolvedName = realProfile?.name || (targetEmail === "superadmin@prospaces.com" ? "ProSpaces Super Admin" : "George Campbell");
-        const resolvedRole = realProfile?.role || "super_admin";
-
-        const superUser = {
-          id: resolvedId,
-          tenantId: resolvedOrgId,
-          organization_id: resolvedOrgId,
-          name: resolvedName,
-          full_name: resolvedName,
-          avatar_url: realProfile?.avatar_url,
-          email: realProfile?.email || targetEmail,
-          role: resolvedRole,
-          associatedStoreId: "RONA-03510",
-          phone: "(902) 476-8800",
-          status: "Active"
-        };
-        const signedToken = signAppSessionToken({
-          sub: superUser.id,
-          email: superUser.email,
-          role: String(superUser.role),
-          organizationId: resolvedOrgId
-        });
-        if (signedToken) {
-          setAppSessionCookie(res, signedToken, req);
-        }
-        return res.json({
-          supabaseActive: true,
-          found: true,
-          user: superUser,
-          token: mintedSession?.access_token || signedToken || undefined,
-          appToken: signedToken || undefined,
-          session: mintedSession || undefined,
-          tenant: {
-            id: resolvedOrgId,
-            name: "RONA Atlantic",
-            code: "RONA",
-            description: "Organization workspace",
-            logoBadge: "🏢",
-            regionalFocus: "Atlantic Canada",
-            primaryColor: "blue"
-          }
-        });
+        // For real Super Admin accounts (e.g., george.campbell@prospaces.com, geocam55@gmail.com),
+        // continue to Path 2 to verify against the database users table or return a clear Supabase Auth error.
       }
 
-      // Predefined known enterprise profiles for verified lookup
-      const knownProfiles: Record<string, any> = {
-        "geocam55@gmail.com": {
-          id: "USR-10524",
-          tenantId: "rona_atlantic",
-          name: "George Campbell",
-          email: "geocam55@gmail.com",
-          role: "Admin",
-          associatedStoreId: "RONA-03510",
-          phone: "(902) 476-8800",
-          password: "ProSpaces2026!",
-          status: "Active"
-        },
-        "george.campbell@ronadartmouth.ca": {
-          id: "USR-10524",
-          tenantId: "rona_atlantic",
-          name: "George Campbell",
-          email: "george.campbell@ronadartmouth.ca",
-          role: "Admin",
-          associatedStoreId: "RONA-03510",
-          phone: "(902) 476-8800",
-          password: "ProSpaces2026!",
-          status: "Active"
-        },
-        "george.campbell@ronaatlantic.ca": {
-          id: "USR-10524",
-          tenantId: "rona_atlantic",
-          name: "George Campbell",
-          email: "george.campbell@ronaatlantic.ca",
-          role: "Admin",
-          associatedStoreId: "RONA-03510",
-          phone: "(902) 476-8800",
-          password: "ProSpaces2026!",
-          status: "Active"
-        },
-        "george.campbell@prospaces.com": {
-          id: "USR-10524",
-          tenantId: "rona_atlantic",
-          name: "George Campbell",
-          email: "george.campbell@prospaces.com",
-          role: "Admin",
-          associatedStoreId: "RONA-03510",
-          phone: "(902) 476-8800",
-          password: "Password123!",
-          status: "Active"
-        },
-        "bob.rafters@ronadartmouth.ca": {
-          id: "USR-75341",
-          tenantId: "rona_atlantic",
-          name: "Bob Rafters",
-          email: "bob.rafters@ronadartmouth.ca",
-          role: "Driver",
-          associatedStoreId: "RONA-03510",
-          phone: "(902) 555-0188",
-          password: "ProSpaces2026!",
-          status: "Active"
-        },
-        "travis.vickers@ronaelsmdale.ca": {
-          id: "USR-1112",
-          tenantId: "rona_atlantic",
-          name: "Travis Vickers",
-          email: "travis.vickers@ronaelsmdale.ca",
-          role: "Driver",
-          associatedStoreId: "RONA-03485",
-          phone: "(902) 555-0112",
-          password: "ProSpaces2026!",
-          status: "Active"
-        }
-      };
-
+      // 2. Database users table verification (for non-Supabase-Auth operational accounts)
       let foundUser: any = null;
+      let hasProfileRecord = false;
 
       if (supabase) {
         try {
-          // Parallel fast query with 1200ms timeout for exact email match
           const [usersRes, profilesRes] = await Promise.all([
             withTimeout(
               supabase
                 .from("users")
                 .select("*")
                 .ilike("email", normEmail),
-              1200
+              2500
             ).catch(() => ({ data: null })),
             withTimeout(
               supabase
                 .from("profiles")
                 .select("*")
-                .ilike("email", normEmail),
-              1200
+                .ilike("email", normEmail)
+                .limit(1),
+              2500
             ).catch(() => ({ data: null }))
           ]) as any[];
 
-          const sortedUsers = sortPreferredUserRows(usersRes?.data || []);
-          const inputPwTrimmed = String(password || "").trim();
+          const rawProf = profilesRes?.data?.[0];
+          hasProfileRecord = Boolean(rawProf);
+
+          const sortedUsers = sortPreferredUserRows(usersRes?.data || []).map((u: any) => deserializeFromPhone(u));
+          const inputPwRaw = String(password || "");
+          const inputPwTrimmed = inputPwRaw.trim();
           const matchingActiveUser =
             sortedUsers.find((u: any) => {
               if (String(u.status || "Active").trim().toLowerCase() === "inactive") return false;
               const stored = String(u.password || "").trim();
               if (!inputPwTrimmed || !stored) return false;
               return stored.startsWith("scrypt:")
-                ? verifyPasswordScrypt(inputPwTrimmed, stored)
-                : stored === inputPwTrimmed;
+                ? (verifyPasswordScrypt(inputPwRaw, stored) || verifyPasswordScrypt(inputPwTrimmed, stored))
+                : (stored === inputPwRaw || stored === inputPwTrimmed);
             }) || sortedUsers[0];
-          const rawProf = profilesRes?.data?.[0];
 
           if (matchingActiveUser) {
             foundUser = matchingActiveUser;
-          } else if (rawProf) {
-            foundUser = {
-              id: rawProf.id,
-              name: rawProf.name || rawProf.email?.split('@')[0] || "User",
-              email: rawProf.email,
-              role: rawProf.role || "User",
-              tenantId: rawProf.organization_id || "rona_atlantic",
-              status: rawProf.status || "Active",
-              password: rawProf.password || "",
-              phone: rawProf.phone || "(902) 555-0199"
-            };
+            if (rawProf?.role) {
+              const profNorm = String(rawProf.role).trim().toLowerCase().replace(/[\s-]+/g, '_');
+              if (profNorm === 'standard_user' || profNorm === 'user') {
+                const userRowNorm = String(foundUser.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+                if (userRowNorm === 'admin' || userRowNorm === 'super_admin') {
+                  foundUser.role = rawProf.role;
+                }
+              } else {
+                foundUser.role = rawProf.role;
+              }
+            }
           }
         } catch (dbErr) {
           console.warn("Fast auth DB query notice:", dbErr);
         }
       }
 
-      // Exact match in known profiles if not yet found in DB
-      if (!foundUser && knownProfiles[normEmail]) {
-        foundUser = { ...knownProfiles[normEmail] };
-      }
-
       if (foundUser) {
-        const isUuidId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(foundUser.id || ""));
-        // Enforce proper Admin role for George Campbell only if not already resolved from profiles UUID
-        if (normEmail === "superadmin@prospaces.com") {
-          foundUser.role = "SUPER_ADMIN";
-        } else if (!isUuidId && (normEmail.includes("geocam") || normEmail.includes("george") || normEmail.includes("campbell") || normEmail === "george.campbell@prospaces.com")) {
-          foundUser.role = foundUser.role || "Admin";
-          foundUser.tenantId = normalizeOrgId(foundUser.tenantId);
+        if (SUPER_ADMIN_EMAILS.has(normEmail)) {
+          foundUser.role = foundUser.role && foundUser.role !== 'User' && foundUser.role !== 'standard_user' ? foundUser.role : "super_admin";
+        } else {
+          foundUser.role = foundUser.role || "standard_user";
         }
-        foundUser.tenantId = normalizeOrgId(foundUser.tenantId);
+        foundUser.tenantId = normalizeOrgId(foundUser.tenantId || foundUser.organization_id);
 
         // Validate Status
         const uStatus = foundUser.status || "Active";
@@ -2586,11 +2444,12 @@ app.use((req, res, next) => {
           });
         }
 
-        // Validate Password
-        const inputPassword = (password || "").trim();
+        // Validate Password against DB hash / stored password
+        const inputPasswordRaw = String(password || "");
+        const inputPasswordTrimmed = inputPasswordRaw.trim();
         const dbPassword = (foundUser.password || "").trim();
 
-        if (!inputPassword) {
+        if (!inputPasswordTrimmed) {
           return res.status(401).json({
             supabaseActive: true,
             found: true,
@@ -2598,9 +2457,19 @@ app.use((req, res, next) => {
           });
         }
 
+        if (!dbPassword) {
+          return res.status(401).json({
+            supabaseActive: true,
+            found: hasProfileRecord,
+            error: hasProfileRecord
+              ? "Invalid email or password. Please check your password or use \"Forgot password?\"."
+              : `No login password is configured in Supabase for ${foundUser.email || normEmail} (only a roster record exists without login credentials). Sign in with your registered Supabase Auth email (e.g., george.campbell@ronadartmouth.ca) or ask an Admin to set credentials.`
+          });
+        }
+
         const isPasswordValid = dbPassword.startsWith("scrypt:")
-          ? verifyPasswordScrypt(inputPassword, dbPassword)
-          : Boolean(dbPassword && inputPassword === dbPassword);
+          ? (verifyPasswordScrypt(inputPasswordRaw, dbPassword) || verifyPasswordScrypt(inputPasswordTrimmed, dbPassword))
+          : Boolean(dbPassword && (inputPasswordRaw === dbPassword || inputPasswordTrimmed === dbPassword));
 
         if (!isPasswordValid) {
           return res.status(401).json({
@@ -2664,7 +2533,15 @@ app.use((req, res, next) => {
         });
       }
 
-      return res.json({
+      if (hasProfileRecord) {
+        return res.status(401).json({
+          supabaseActive: true,
+          found: true,
+          error: "Invalid email or password. Please check your credentials or use \"Forgot password?\"."
+        });
+      }
+
+      return res.status(401).json({
         supabaseActive: true,
         found: false,
         error: "No registered profile found matching this email address."
@@ -2766,138 +2643,259 @@ app.use((req, res, next) => {
   // Forgot Password / Recovery Endpoint
   app.post("/api/auth/forgot-password", async (req, res) => {
     try {
-      const { email } = req.body;
-      if (!email) {
-        return res.status(400).json({ error: "Email parameter is required." });
-      }
-
-      const supabase = getSupabase(req);
-      if (!supabase) {
-        return res.status(503).json({
-          error: "Database connection inactive. Cannot reset password in local sandbox offline mode."
+      const rawEmail = String(req.body?.email || "").trim();
+      const normEmail = rawEmail.toLowerCase();
+      if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+        return res.status(400).json({
+          success: false,
+          emailSent: false,
+          error: "Please enter a valid email address."
         });
       }
 
-      const normEmail = email.trim().toLowerCase();
-
-      // Find user in users table
-      const { data: userData, error: userError } = await supabase
-        .from("users")
-        .select("*")
-        .ilike("email", normEmail);
-
-      if (userError) {
-        throw new Error(userError.message);
-      }
-
-      if (!userData || userData.length === 0) {
-        return res.status(404).json({
-          error: "No registered profile found matching this email address."
+      const now = Date.now();
+      const windowMs = 10 * 60 * 1000;
+      const recent = (forgotPasswordAttempts.get(normEmail) || []).filter((ts) => now - ts < windowMs);
+      if (recent.length >= 5) {
+        return res.status(429).json({
+          success: false,
+          emailSent: false,
+          error: "Too many password reset requests for this email. Please wait a few minutes before trying again."
         });
       }
-
-      const user = deserializeFromPhone(userData[0]);
-
-      // Generate a new temporary password
-      const characters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-      let tempPassword = "PS-";
-      for (let i = 0; i < 6; i++) {
-        tempPassword += characters.charAt(Math.floor(Math.random() * characters.length));
-      }
-
-      // Update password in Supabase using ONLY database-backed columns to prevent schema errors
-      const updatedUserDb = {
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        phone: serializeToPhone(user.phone, tempPassword, user.status, user.driverLicenseExpire, user.lastActive, user.resetRequest, user.avatarUrl, user.roles),
-        associatedStoreId: user.associatedStoreId || null,
-        tenantId: user.tenantId
-      };
-
-      try {
-        const { error } = await supabase
-          .from("users")
-          .update(updatedUserDb)
-          .eq("id", user.id);
-        if (error) throw error;
-      } catch (err: any) {
-        // Fallback for column errors if any database schema differs
-        const errMsg = err.message || String(err);
-        if (errMsg.includes("column") || err.code === "42703") {
-          const { error: retryErr } = await supabase
-            .from("users")
-            .update({
-              phone: serializeToPhone(user.phone, tempPassword, user.status, user.driverLicenseExpire, user.lastActive, user.resetRequest, user.avatarUrl)
-            })
-            .eq("id", user.id);
-          if (retryErr) throw retryErr;
-        } else {
-          throw err;
+      recent.push(now);
+      forgotPasswordAttempts.set(normEmail, recent);
+      if (forgotPasswordAttempts.size > 500) {
+        for (const [k, stamps] of forgotPasswordAttempts.entries()) {
+          if (!stamps.some((ts) => now - ts < windowMs)) forgotPasswordAttempts.delete(k);
         }
       }
 
-      // Try inserting an alert notification to Notifications table for dispatch dashboard stream
-      try {
-        await supabase.from("Notifications").insert([{
-          Type: "System Alert",
-          Message: `Password reset request completed for ${user.name} (${user.email}). New temporary password is: ${tempPassword}`,
-          IsRead: false,
-          CreatedAt: new Date().toISOString()
-        }]);
-      } catch (notifErr) {
-        // Safe fallback - non-blocking
-        console.warn("Could not insert password reset notification:", notifErr);
+      const supabase = getSupabase(req, true);
+      if (!supabase) {
+        return res.status(503).json({
+          success: false,
+          emailSent: false,
+          error: "Database connection inactive. Cannot process password reset right now."
+        });
       }
 
-      // Send password email via unified system SMTP helper
+      // Look up account across users table, profiles table, and Supabase Auth
+      const [usersRes, profilesRes] = await Promise.all([
+        supabase.from("users").select("*").ilike("email", normEmail),
+        supabase.from("profiles").select("*").ilike("email", normEmail).limit(1)
+      ]);
+
+      if (usersRes.error && profilesRes.error) {
+        throw new Error(usersRes.error.message || profilesRes.error.message);
+      }
+
+      const matchedUsers = sortPreferredUserRows(usersRes.data || []).map((u: any) => deserializeFromPhone(u));
+      const profileRow = Array.isArray(profilesRes.data) && profilesRes.data.length > 0 ? profilesRes.data[0] : null;
+
+      let authUser: any = null;
+      if (profileRow?.id) {
+        try {
+          const { data: byIdData } = await supabase.auth.admin.getUserById(profileRow.id);
+          if (byIdData?.user) authUser = byIdData.user;
+        } catch {}
+      }
+      if (!authUser) {
+        try {
+          for (let page = 1; page <= 5 && !authUser; page++) {
+            const { data: listData, error: listErr } = await supabase.auth.admin.listUsers({ page, perPage: 500 });
+            if (listErr || !Array.isArray(listData?.users) || listData.users.length === 0) break;
+            authUser = listData.users.find((u: any) => String(u.email || "").trim().toLowerCase() === normEmail) || null;
+            if (listData.users.length < 500) break;
+          }
+        } catch (authLookupErr: any) {
+          console.warn("[forgot-password] Auth user lookup notice:", authLookupErr?.message || authLookupErr);
+        }
+      }
+
+      if (matchedUsers.length === 0 && !profileRow && !authUser) {
+        return res.status(404).json({
+          success: false,
+          emailSent: false,
+          error: "No registered account found matching this email address."
+        });
+      }
+
+      const activeUsers = matchedUsers.filter(
+        (u: any) => String(u.status || "Active").trim().toLowerCase() !== "inactive"
+      );
+      if (matchedUsers.length > 0 && activeUsers.length === 0 && !authUser && !profileRow) {
+        return res.status(403).json({
+          success: false,
+          emailSent: false,
+          error: "This account has been marked as Inactive. Please contact an administrator."
+        });
+      }
+
+      const primaryUser = activeUsers[0] || matchedUsers[0] || null;
+      const recipientEmail = String(authUser?.email || profileRow?.email || primaryUser?.email || normEmail).trim();
+      const displayName = String(
+        profileRow?.name ||
+        primaryUser?.name ||
+        authUser?.user_metadata?.name ||
+        authUser?.user_metadata?.full_name ||
+        recipientEmail.split("@")[0]
+      ).trim();
+      const resolvedTenantId = String(
+        primaryUser?.tenantId || profileRow?.organization_id || ""
+      ).trim();
+
+      // Load SMTP configuration from Supabase System Variables BEFORE changing user password
+      const smtpCfg = await loadSmtpConfigFromSupabase(supabase, resolvedTenantId || undefined);
+      if (!smtpCfg.isConfigured) {
+        return res.status(503).json({
+          success: false,
+          emailSent: false,
+          error: "SMTP System Variables (SYSTEM_SMTP_HOST, SYSTEM_SMTP_USER, SYSTEM_SMTP_PASS) are not configured in Supabase."
+        });
+      }
+
+      const smtpCheck = await verifySmtpTransport(smtpCfg);
+      if (!smtpCheck.ok) {
+        console.warn(`[forgot-password] SMTP verification failed (${smtpCfg.smtpHost}):`, smtpCheck.error);
+        return res.status(502).json({
+          success: false,
+          emailSent: false,
+          error: `Email delivery failed on ${smtpCfg.smtpHost}: ${smtpCheck.error}. Please verify SYSTEM_SMTP_HOST, SYSTEM_SMTP_PORT, SYSTEM_SMTP_USER, and SYSTEM_SMTP_PASS in Settings > System Variables.`
+        });
+      }
+
+      // Generate a temporary password meeting ChangePasswordDialog requirements (without '|')
+      const tempPassword = generateTemporaryPassword();
+      const pwHash = hashPasswordScrypt(tempPassword);
+      const nowIso = new Date().toISOString();
+
+      // 1. Update Supabase Auth password if user exists in auth.users
+      if (authUser?.id) {
+        const { error: authUpdateErr } = await supabase.auth.admin.updateUserById(authUser.id, {
+          password: tempPassword,
+          email_confirm: true,
+          user_metadata: {
+            ...(authUser.user_metadata || {}),
+            needs_password_change: true,
+          },
+        });
+        if (authUpdateErr) {
+          throw new Error(`Failed updating Auth password: ${authUpdateErr.message}`);
+        }
+      }
+
+      // 2. Flag needs_password_change on profiles if profile exists
+      const profileTargetId = profileRow?.id || authUser?.id;
+      if (profileTargetId) {
+        try {
+          await supabase
+            .from("profiles")
+            .update({
+              needs_password_change: true,
+              temp_password: null,
+              temp_password_created_at: nowIso,
+              updated_at: nowIso,
+            })
+            .eq("id", profileTargetId);
+        } catch {}
+      }
+
+      // 3. Update matching active rows in users table (stored hashed via scrypt)
+      for (const u of activeUsers) {
+        const updatedPhone = serializeToPhone(
+          u.phone,
+          pwHash,
+          u.status,
+          u.driverLicenseExpire,
+          u.lastActive,
+          u.resetRequest,
+          u.avatarUrl,
+          u.roles
+        );
+        try {
+          const { error } = await supabase
+            .from("users")
+            .update({
+              password: pwHash,
+              phone: updatedPhone,
+            })
+            .eq("id", u.id);
+          if (error) throw error;
+        } catch (err: any) {
+          const errMsg = err.message || String(err);
+          if (errMsg.includes("column") || err.code === "42703") {
+            const { error: retryErr } = await supabase
+              .from("users")
+              .update({ phone: updatedPhone })
+              .eq("id", u.id);
+            if (retryErr) throw retryErr;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      const appBaseUrl = resolveAppBaseUrl(req);
+      const safeName = displayName.replace(/[<>&"]/g, "");
       const passwordResetHtml = `
-        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
-          <h2 style="color: #1e3a8a; margin-bottom: 20px;">ProSpaces Logistics</h2>
-          <p>Hi <strong>${user.name}</strong>,</p>
-          <p>We received a request to reset your password. A temporary password has been successfully generated for you:</p>
-          <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 12px 24px; font-size: 18px; font-weight: bold; font-family: monospace; letter-spacing: 1px; display: inline-block; margin: 15px 0; color: #0f172a; border-radius: 6px;">
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff;">
+          <h2 style="color: #1e3a8a; margin: 0 0 16px 0;">ProSpaces Password Reset</h2>
+          <p style="color: #334155; line-height: 1.5;">Hi <strong>${safeName}</strong>,</p>
+          <p style="color: #334155; line-height: 1.5;">We received a request to reset your ProSpaces password. Use the temporary password below to sign in:</p>
+          <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 14px 24px; font-size: 18px; font-weight: bold; font-family: monospace; letter-spacing: 1px; display: inline-block; margin: 14px 0; color: #0f172a; border-radius: 6px;">
             ${tempPassword}
           </div>
-          <p>Please use this temporary password to sign in to ProSpaces, and immediately update your password under your User Profile settings.</p>
-          <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 25px 0;" />
+          <p style="color: #334155; line-height: 1.5;">
+            Sign in at <a href="${appBaseUrl}/" style="color: #2563eb; text-decoration: underline;">${appBaseUrl}/</a> and update your password immediately when prompted.
+          </p>
+          <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
           <p style="font-size: 12px; color: #64748b; line-height: 1.5;">
-            If you did not make this request, please contact a dispatcher or system administrator. This is an automated notification.
+            If you did not request this password reset, please contact your system administrator immediately.
           </p>
         </div>
       `;
 
       const mailDispatch = await sendSystemEmail({
-        to: user.email,
+        to: recipientEmail,
         subject: "Your ProSpaces Password Reset",
         html: passwordResetHtml,
-        text: `Hi ${user.name},\n\nYou requested a password reset for your ProSpaces account.\n\nYour new temporary password is: ${tempPassword}\n\nPlease sign in with this password and update it in your user profile immediately.\n\nBest regards,\nProSpaces Fleet Support`
+        text: `Hi ${displayName},\n\nWe received a request to reset your ProSpaces password.\n\nTemporary Password: ${tempPassword}\nSign in at: ${appBaseUrl}/\n\nPlease sign in with this temporary password and change it immediately.`,
+        tenantId: resolvedTenantId || undefined,
+        supabase,
+        resolvedConfig: smtpCfg,
       });
 
-      const emailSent = mailDispatch.success;
-      const emailError = mailDispatch.error || "";
+      if (!mailDispatch.success || mailDispatch.transport !== "SMTP_LIVE_TRANSPORT") {
+        return res.status(502).json({
+          success: false,
+          emailSent: false,
+          error: mailDispatch.error || "Failed to dispatch password reset email via SMTP."
+        });
+      }
+
+      // Non-blocking audit notification without plaintext password
+      try {
+        await supabase.from("Notifications").insert([{
+          Type: "System Alert",
+          Message: `Password reset email dispatched for ${displayName} (${recipientEmail}).`,
+          IsRead: false,
+          CreatedAt: nowIso
+        }]);
+      } catch {}
 
       return res.json({
         success: true,
-        emailSent,
-        emailError: emailError || null,
-        simulated: !emailSent,
-        tempPassword: !emailSent ? tempPassword : null, // expose temp password only if real SMTP is unconfigured for developer review
-        smtpDiagnostics: {
-          hasHost: !!smtpHost,
-          hasUser: !!smtpUser,
-          hasPass: !!smtpPass,
-          port: smtpPort,
-          from: smtpFrom
-        },
-        message: emailSent 
-          ? `A temporary password has been sent to ${user.email}.`
-          : `Password reset successfully simulated. Real-time SMTP is unconfigured. (Missing: ${[!smtpHost && 'SMTP_HOST', !smtpUser && 'SMTP_USER', !smtpPass && 'SMTP_PASS'].filter(Boolean).join(', ')})`
+        emailSent: true,
+        message: `Password reset email sent to ${recipientEmail}! Check your inbox and spam folder.`
       });
-
     } catch (err: any) {
       console.error("Forgot password operation error:", err);
-      return res.status(500).json({ error: err.message || String(err) });
+      return res.status(500).json({
+        success: false,
+        emailSent: false,
+        error: err.message || String(err)
+      });
     }
   });
 
@@ -4896,13 +4894,14 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
             </div>
           </div>
         `;
-        const smtpCfg = getSmtpConfig();
+        const smtpCfg = await loadSmtpConfigFromSupabase(supabase);
         const senderAddress = smtpCfg.smtpUser || "support@prospacescrm.ca";
         await sendSystemEmail({
           from: `"${branding.departmentName}" <${senderAddress}>`,
           to: customerEmail,
           subject,
-          html: notifHtml
+          html: notifHtml,
+          resolvedConfig: smtpCfg
         }).catch(e => console.warn("[Milestone Email Warning]:", e.message || e));
       } catch (err) {
         console.warn("[Milestone Email Warning]:", err);
@@ -4999,7 +4998,7 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         deliveryPhotos
       });
 
-      const smtpCfg = getSmtpConfig();
+      const smtpCfg = await loadSmtpConfigFromSupabase(supabaseInstance, branding.tenantId);
       const senderAddress = smtpCfg.smtpUser || "support@prospacescrm.ca";
       const fromHeader = `"${branding.departmentName}" <${senderAddress}>`;
 
@@ -5008,7 +5007,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
         from: fromHeader,
         to: emailToUse,
         subject: emailSubject,
-        html: emailHtml
+        html: emailHtml,
+        resolvedConfig: smtpCfg
       });
 
       let dbLogged = false;
