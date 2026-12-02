@@ -611,6 +611,7 @@ export function AppContent() {
         if (event === 'SIGNED_OUT' || event === 'USER_DELETED') {
           clearStaleAuthTokens();
           // Clear state immediately
+          setShowChangePassword(false);
           setSession(null);
           setUser(null);
           setOrganization(null);
@@ -644,12 +645,19 @@ export function AppContent() {
       try {
         const { data: profile } = await supabase
           .from('profiles')
-          .select('needs_password_change')
+          .select('needs_password_change, temp_password')
           .eq('id', user.id)
           .single();
 
-        if (profile?.needs_password_change === true && !showChangePassword) {
+        if (profile?.needs_password_change === true && profile?.temp_password && !showChangePassword) {
           setShowChangePassword(true);
+        } else if (profile?.needs_password_change === true && !profile?.temp_password) {
+          try {
+            await supabase
+              .from('profiles')
+              .update({ needs_password_change: false })
+              .eq('id', user.id);
+          } catch {}
         }
       } catch (error) {
         // Silently fail - this is just a background check
@@ -704,7 +712,7 @@ export function AppContent() {
       try {
         const { data: profById, error } = await supabase
           .from('profiles')
-          .select('id, email, role, organization_id, manager_id, needs_password_change, name, avatar_url')
+          .select('id, email, role, organization_id, manager_id, needs_password_change, temp_password, name, avatar_url')
           .eq('id', supabaseUser.id)
           .maybeSingle();
         if (!error && profById) {
@@ -712,7 +720,7 @@ export function AppContent() {
         } else if (supabaseUser.email) {
           const { data: profByEmail } = await supabase
             .from('profiles')
-            .select('id, email, role, organization_id, manager_id, needs_password_change, name, avatar_url')
+            .select('id, email, role, organization_id, manager_id, needs_password_change, temp_password, name, avatar_url')
             .ilike('email', supabaseUser.email)
             .limit(1)
             .maybeSingle();
@@ -744,6 +752,7 @@ export function AppContent() {
                 organization_id: spData.user.organization_id || spData.user.organizationId,
                 manager_id: null,
                 needs_password_change: false,
+                temp_password: null,
               };
             }
           }
@@ -792,15 +801,27 @@ export function AppContent() {
           organization_id: normalizeOrgId(kvUser?.organizationId || supabaseUser.user_metadata?.organization_id || user?.organization_id),
           manager_id: null,
           needs_password_change: false,
+          temp_password: null,
         };
       }
 
       if (profile) {
         const normalizedRole = normalizeAppUserRole(profile.role, profile.email || supabaseUser.email);
         profile.role = normalizedRole;
-        // Check if user needs to change password
-        if (profile.needs_password_change === true) {
+        // Check if user needs to change password only if temp_password is set
+        if (profile.needs_password_change === true && profile.temp_password) {
           setShowChangePassword(true);
+        } else {
+          setShowChangePassword(false);
+          if (profile.needs_password_change === true) {
+            // Auto-clear stale flag
+            try {
+              await supabase
+                .from('profiles')
+                .update({ needs_password_change: false, temp_password: null })
+                .eq('id', profile.id);
+            } catch {}
+          }
         }
 
         const normProfileOrgId = normalizeOrgId(profile.organization_id);
@@ -877,6 +898,7 @@ export function AppContent() {
   };
 
   const handleLogout = async () => {
+    setShowChangePassword(false);
     setUser(null);
     setOrganization(null);
     setCurrentView('member-login');
@@ -1214,6 +1236,7 @@ export function AppContent() {
                 }
               }}
               userId={user.id}
+              onLogout={handleLogout}
             />
           )}
         </>
@@ -1298,6 +1321,7 @@ export function AppContent() {
                 }
               }}
               userId={user.id}
+              onLogout={handleLogout}
             />
           )}
 

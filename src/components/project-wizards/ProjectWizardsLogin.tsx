@@ -200,8 +200,8 @@ export function ProjectWizardsLogin({ onLogin }: ProjectWizardsLoginProps) {
         );
       }
 
-      // Force password change if needed
-      if (profile.needs_password_change) {
+      // Force password change if needed only if temp_password is set
+      if (profile.needs_password_change && profile.temp_password) {
         const user: User = {
           id: activeSignIn.user.id,
           email: activeSignIn.user.email || email,
@@ -214,6 +214,13 @@ export function ProjectWizardsLogin({ onLogin }: ProjectWizardsLoginProps) {
         setShowChangePassword(true);
         setIsLoading(false);
         return;
+      } else if (profile.needs_password_change) {
+        try {
+          await supabase
+            .from('profiles')
+            .update({ needs_password_change: false, temp_password: null })
+            .eq('id', activeSignIn.user.id);
+        } catch {}
       }
 
       const user: User = {

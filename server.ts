@@ -2971,7 +2971,11 @@ async function startServer() {
         email: caller.userEmail,
         password: currentPassword,
       });
-      if (signInError || signInData.user?.id !== caller.userId || !signInData.user) {
+      const isLegacyRowUser = String(caller.userId || '').startsWith('USR-');
+      const emailMatches =
+        Boolean(signInData?.user?.email) &&
+        signInData.user.email.toLowerCase() === String(caller.userEmail || '').toLowerCase();
+      if (signInError || !signInData.user || (signInData.user.id !== caller.userId && !(isLegacyRowUser && emailMatches))) {
         return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
       }
 
@@ -2983,7 +2987,8 @@ async function startServer() {
         return res.status(400).json({ success: false, error: passwordError.message });
       }
 
-      const { data: updatedProfile, error: profileError } = await authSb
+      const adminDb = getPrivilegedDb(req);
+      let { data: updatedProfile, error: profileError } = await adminDb
         .from('profiles')
         .update({
           needs_password_change: false,
@@ -2991,9 +2996,27 @@ async function startServer() {
           temp_password_created_at: null,
           updated_at: new Date().toISOString(),
         })
-        .eq('id', caller.userId)
+        .eq('id', signInData.user.id)
         .select('id')
         .maybeSingle();
+
+      if ((!updatedProfile || profileError) && caller.userEmail) {
+        const fallbackRes = await adminDb
+          .from('profiles')
+          .update({
+            needs_password_change: false,
+            temp_password: null,
+            temp_password_created_at: null,
+            updated_at: new Date().toISOString(),
+          })
+          .ilike('email', caller.userEmail)
+          .select('id')
+          .maybeSingle();
+        if (!fallbackRes.error && fallbackRes.data) {
+          updatedProfile = fallbackRes.data;
+          profileError = null;
+        }
+      }
 
       // Also sync hashed password to logistics users table if any rows match this email
       try {

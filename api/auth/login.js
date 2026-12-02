@@ -72,13 +72,13 @@ export default async function handler(req, res) {
         try {
           const { data: profById } = await adminClient
             .from('profiles')
-            .select('name, role, organization_id')
+            .select('name, role, organization_id, needs_password_change, temp_password')
             .eq('id', authData.user.id)
             .maybeSingle();
           const profile = profById || (
             await adminClient
               .from('profiles')
-              .select('name, role, organization_id')
+              .select('name, role, organization_id, needs_password_change, temp_password')
               .ilike('email', email)
               .limit(1)
               .maybeSingle()
@@ -87,6 +87,12 @@ export default async function handler(req, res) {
             if (profile.name) displayName = profile.name;
             if (profile.role) userRole = profile.role;
             if (profile.organization_id) organizationId = profile.organization_id;
+            if (profile.needs_password_change === true && !profile.temp_password) {
+              await adminClient
+                .from('profiles')
+                .update({ needs_password_change: false })
+                .eq('id', authData.user.id);
+            }
           }
         } catch {}
 

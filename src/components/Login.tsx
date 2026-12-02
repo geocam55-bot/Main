@@ -355,8 +355,8 @@ export function Login({ onLogin, onBack }: LoginProps) {
         };
       }
 
-      // Check if user needs to change password
-      if (profile.needs_password_change) {
+      // Check if user needs to change password only if temp_password is set
+      if (profile.needs_password_change && profile.temp_password) {
         const user: User = {
           id: signInData.user.id,
           email: signInData.user.email || email,
@@ -369,6 +369,13 @@ export function Login({ onLogin, onBack }: LoginProps) {
         setShowChangePassword(true);
         setIsLoading(false);
         return;
+      } else if (profile.needs_password_change) {
+        try {
+          await supabase
+            .from('profiles')
+            .update({ needs_password_change: false, temp_password: null })
+            .eq('id', signInData.user.id);
+        } catch {}
       }
 
       // Load user preferences to get profile picture
@@ -443,8 +450,8 @@ export function Login({ onLogin, onBack }: LoginProps) {
             }
           }
 
-          // Check if user needs to change password
-          if (profile?.needs_password_change) {
+          // Check if user needs to change password only if temp_password is set
+          if (profile?.needs_password_change && profile?.temp_password) {
             const user: User = {
               id: retrySignIn.user.id,
               email: retrySignIn.user.email || email,
@@ -457,6 +464,13 @@ export function Login({ onLogin, onBack }: LoginProps) {
             setShowChangePassword(true);
             setIsLoading(false);
             return;
+          } else if (profile?.needs_password_change) {
+            try {
+              await supabase
+                .from('profiles')
+                .update({ needs_password_change: false, temp_password: null })
+                .eq('id', retrySignIn.user.id);
+            } catch {}
           }
 
           const user: User = {

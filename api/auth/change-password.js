@@ -55,7 +55,8 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: passwordError.message });
     }
 
-    const { data: updatedProfile, error: profileError } = await authClient
+    const profileClient = authCtx.adminClient || getSupabaseEnv().adminClient || authClient;
+    const { data: updatedProfile, error: profileError } = await profileClient
       .from('profiles')
       .update({
         needs_password_change: false,

@@ -13,9 +13,10 @@ interface ChangePasswordDialogProps {
   onClose: () => void;
   userId: string;
   isRequired?: boolean;
+  onLogout?: () => void;
 }
 
-export function ChangePasswordDialog({ open, onClose, isRequired = true }: ChangePasswordDialogProps) {
+export function ChangePasswordDialog({ open, onClose, isRequired = true, onLogout }: ChangePasswordDialogProps) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -181,18 +182,56 @@ export function ChangePasswordDialog({ open, onClose, isRequired = true }: Chang
             />
           </div>
 
-          <div className="flex gap-3 pt-4">
-            {!isRequired && (
-              <Button type="button" variant="outline" onClick={closeDialog} className="flex-1">
-                Cancel
+          <div className="flex flex-col gap-2 pt-4">
+            <div className="flex gap-3">
+              {!isRequired && (
+                <Button type="button" variant="outline" onClick={closeDialog} className="flex-1">
+                  Cancel
+                </Button>
+              )}
+              <Button
+                type="submit"
+                disabled={isChanging || !currentPassword || !newPassword || !confirmPassword}
+                className="flex-1"
+              >
+                {isChanging ? 'Changing Password...' : 'Change Password'}
               </Button>
-            )}
+            </div>
             <Button
-              type="submit"
-              disabled={isChanging || !currentPassword || !newPassword || !confirmPassword}
-              className="flex-1"
+              type="button"
+              variant="ghost"
+              onClick={async () => {
+                if (onLogout) {
+                  await onLogout();
+                } else {
+                  try {
+                    const { clearAppSessionToken } = await import('../utils/server-headers');
+                    clearAppSessionToken();
+                  } catch {}
+                  try {
+                    await fetch('/api/auth/logout', {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    });
+                  } catch {}
+                  try {
+                    const { createClient } = await import('../utils/supabase/client');
+                    const supabase = createClient();
+                    await supabase.auth.signOut();
+                  } catch {}
+                  try {
+                    sessionStorage.clear();
+                    localStorage.removeItem('prospaces_session_active');
+                    localStorage.removeItem('prospaces_cached_user');
+                    localStorage.removeItem('prospaces_cached_organization');
+                  } catch {}
+                  window.location.href = '/?view=member-login';
+                }
+              }}
+              className="text-xs text-muted-foreground hover:text-foreground w-full"
             >
-              {isChanging ? 'Changing Password...' : 'Change Password'}
+              Sign out & return to login
             </Button>
           </div>
         </form>

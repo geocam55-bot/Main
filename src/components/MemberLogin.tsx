@@ -342,8 +342,8 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
         };
       }
 
-      // Check if user needs to change password
-      if (profile.needs_password_change) {
+      // Check if user needs to change password only if temp_password is set
+      if (profile.needs_password_change && profile.temp_password) {
         const user: User = {
           id: activeSignIn.user.id,
           email: activeSignIn.user.email || email,
@@ -356,6 +356,14 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
         setShowChangePassword(true);
         setIsLoading(false);
         return;
+      } else if (profile.needs_password_change) {
+        // Auto-clear stale needs_password_change flag since user successfully signed in with password
+        try {
+          await supabase
+            .from('profiles')
+            .update({ needs_password_change: false, temp_password: null })
+            .eq('id', profile.id);
+        } catch {}
       }
 
       // Load avatar — use profile.avatar_url directly (user_preferences table may not exist)
@@ -646,6 +654,22 @@ export function MemberLogin({ onLogin, onBack }: MemberLoginProps) {
           open={showChangePassword}
           onClose={handlePasswordChanged}
           userId={pendingUser.user.id}
+          onLogout={async () => {
+            setShowChangePassword(false);
+            setPendingUser(null);
+            try {
+              setAppSessionToken(null);
+              await fetch('/api/auth/logout', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+              });
+            } catch {}
+            try {
+              const sb = createClient();
+              await sb.auth.signOut();
+            } catch {}
+          }}
         />
       )}
     </div>
