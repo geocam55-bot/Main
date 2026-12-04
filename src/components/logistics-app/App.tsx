@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { useTheme, type ThemeMode } from '../ThemeProvider';
 import { PROSPACES_LOGISTICS_LOGO, PROSPACES_LOGISTICS_LOGO_DARK, LOGO_BASE64 } from '../LogoBase64';
-import { getAppSessionToken, clearAppSessionToken } from '../../utils/server-headers';
+import { getAppSessionToken, clearAppSessionToken, getUserAccessToken } from '../../utils/server-headers';
 
 const LiveDashboard = lazy(() => import('./components/LiveDashboard'));
 const ScanStation = lazy(() => import('./components/ScanStation'));
@@ -92,7 +92,7 @@ async function customFetch(input: RequestInfo | URL, init?: RequestInit): Promis
       if (!headers.has('X-App-Session')) headers.set('X-App-Session', appTok);
       if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${appTok}`);
     }
-    const userJwt = readStoredSupabaseAccessToken();
+    const userJwt = (await getUserAccessToken().catch(() => null)) || readStoredSupabaseAccessToken();
     if (userJwt && !headers.has('X-User-Token')) {
       headers.set('X-User-Token', userJwt);
     }
@@ -1912,11 +1912,12 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
 
     const fetchLiveFleetTelemetry = async () => {
       try {
-        const res = await customFetch('/api/vehicles');
+        const res = await customFetch(`/api/vehicles?tenantId=${encodeURIComponent(currentTenant.id)}`);
         if (!res.ok) return;
         const data = await res.json();
         if (data && data.success && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
           const liveVehicles: any[] = data.vehicles;
+          const isLiveGateway = data.fleetCompleteConnected !== false;
           setTrucks(prevTrucks => {
             let hasChanges = false;
             const updated = prevTrucks.map(truck => {
@@ -1935,7 +1936,16 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               if (matchedLive && typeof matchedLive.lat === 'number' && typeof matchedLive.lng === 'number') {
                 const speed = typeof matchedLive.speed === 'number' ? matchedLive.speed : 0;
                 const idlingMins = typeof matchedLive.idlingMins === 'number' ? matchedLive.idlingMins : 0;
-                const handshake = matchedLive.timestamp || new Date().toISOString();
+                const isLiveUnit = isLiveGateway && matchedLive.source !== 'database_fallback';
+                const nextGpsStatus = isLiveUnit ? 'Connected' : (truck.gpsStatus || 'Offline');
+                const handshake = matchedLive.timestamp || truck.gpsLastHandshake || new Date().toISOString();
+
+                const coordsChanged = truck.lat !== matchedLive.lat || truck.lng !== matchedLive.lng;
+                const speedChanged = (truck.gpsSpeed ?? truck.speed ?? 0) !== speed;
+                const statusChanged = truck.gpsStatus !== nextGpsStatus;
+                if (!coordsChanged && !speedChanged && !statusChanged) {
+                  return truck;
+                }
 
                 hasChanges = true;
                 return {
@@ -1949,7 +1959,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
                   gpsSpeed: speed,
                   speed: speed,
                   gpsIdlingMins: idlingMins,
-                  gpsStatus: 'Connected',
+                  gpsStatus: nextGpsStatus,
                   gpsLastHandshake: handshake,
                   gpsSource: 'truck',
                   isDriving: speed > 0,

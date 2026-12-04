@@ -28,13 +28,21 @@ function syncLogisticsUserSession(userObj: any) {
     const currentActiveStr = localStorage.getItem('prospaces_active_user');
     const currentActive = currentActiveStr ? JSON.parse(currentActiveStr) : null;
 
-    const email = userObj.email || "george.campbell@ronaatlantic.ca";
-    const name = userObj.full_name || userObj.name || (email ? email.split('@')[0] : "George Campbell");
+    const email = String(userObj.email || "").trim();
+    if (!email) return;
+    const emailLower = email.toLowerCase();
+    const name = userObj.full_name || userObj.name || email.split('@')[0];
     const id = userObj.id || "USR-57008";
-    const isGeorge = email.toLowerCase().includes('george.campbell') || id === 'USR-10524';
-    const role = (userObj.role === 'SUPER_ADMIN' || userObj.role === 'Super_Admin' || userObj.role === 'super_admin' || email === 'superadmin@prospaces.com') && !isGeorge
+    const isSuperAdmin =
+      userObj.role === 'SUPER_ADMIN' ||
+      userObj.role === 'Super_Admin' ||
+      userObj.role === 'super_admin' ||
+      emailLower === 'superadmin@prospaces.com' ||
+      emailLower === 'george.campbell@prospaces.com' ||
+      emailLower === 'geocam55@gmail.com';
+    const role = isSuperAdmin
       ? "SUPER_ADMIN"
-      : ((userObj.role === 'admin' || userObj.role === 'Admin' || isGeorge) ? "Admin" : (userObj.role || "User"));
+      : ((userObj.role === 'admin' || userObj.role === 'Admin') ? "Admin" : (userObj.role || "User"));
 
     if (!currentActive || currentActive.email !== email || currentActive.id !== id || currentActive.role !== role) {
       localStorage.setItem('prospaces_active_user', JSON.stringify({
@@ -43,7 +51,7 @@ function syncLogisticsUserSession(userObj: any) {
         email,
         role,
         ...(Array.isArray(userObj.roles) ? { roles: userObj.roles } : {}),
-        phone: userObj.phone || "(902) 555-0199",
+        phone: userObj.phone || "",
         status: "Active",
         associatedStoreId: userObj.associatedStoreId || "DC-WINAMILL"
       }));
@@ -207,8 +215,6 @@ function LogisticsEntryApp() {
         const emailLower = (profile.email || '').toLowerCase();
         if (emailLower === 'superadmin@prospaces.com' || emailLower === 'george.campbell@prospaces.com' || emailLower === 'geocam55@gmail.com') {
           profile.role = 'SUPER_ADMIN';
-        } else if (emailLower.includes('george.campbell') || emailLower.includes('geocam')) {
-          profile.role = 'Admin';
         } else if (!profile.role || profile.role === 'standard_user' || String(profile.role).toLowerCase() === 'user') {
           try {
             const { data: logRows } = await supabase

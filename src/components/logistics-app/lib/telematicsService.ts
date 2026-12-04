@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { VehicleRecord, TelematicsApiResponse, TelematicsFleetSummary } from '../types/telematics';
+import { getServerHeaders } from '../../../utils/server-headers';
 
 export interface UseTelematicsOptions {
   pollingIntervalMs?: number;
@@ -17,6 +18,8 @@ export interface UseTelematicsReturn {
   summary: TelematicsFleetSummary;
   isLoading: boolean;
   isStreaming: boolean;
+  fleetCompleteConnected: boolean;
+  warning: string | null;
   lastUpdated: Date | null;
   error: string | null;
   pollingIntervalMs: number;
@@ -41,6 +44,8 @@ export function useTelematics({
   const [intervalMs, setIntervalMs] = useState<number>(pollingIntervalMs);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fleetCompleteConnected, setFleetCompleteConnected] = useState<boolean>(false);
+  const [warning, setWarning] = useState<string | null>(null);
   
   const [summary, setSummary] = useState<TelematicsFleetSummary>({
     totalVehicles: 0,
@@ -78,8 +83,10 @@ export function useTelematics({
       // API's status vocabulary from hiding valid Fleet Complete records.
       params.set('_ts', String(Date.now()));
       const queryStr = `?${params.toString()}`;
+      const serverHeaders = await getServerHeaders().catch(() => ({}));
       const response = await fetch(`/api/v1/telematics/vehicles${queryStr}`, {
-        headers: { 'Accept': 'application/json' },
+        headers: { ...serverHeaders, 'Accept': 'application/json' },
+        credentials: 'same-origin',
         cache: 'no-store'
       });
 
@@ -88,6 +95,12 @@ export function useTelematics({
       }
 
       const data: any = await response.json();
+      const connected =
+        typeof data.fleetCompleteConnected === 'boolean'
+          ? data.fleetCompleteConnected
+          : data.source === 'fleet_complete';
+      setFleetCompleteConnected(connected);
+      setWarning(typeof data.warning === 'string' && data.warning.trim() ? data.warning.trim() : null);
       const responseVehicles = Array.isArray(data.vehicles)
         ? data.vehicles
         : (Array.isArray(data.data) ? data.data : []);
@@ -281,6 +294,8 @@ export function useTelematics({
     summary,
     isLoading,
     isStreaming,
+    fleetCompleteConnected,
+    warning,
     lastUpdated,
     error,
     pollingIntervalMs: intervalMs,

@@ -715,16 +715,25 @@ export async function saveEnvironmentSettingsClient(
       for (const key of clearKeys) {
         await supabase.from('system_settings').delete().eq('setting_key', key);
         await supabase.from('app_env_vars').delete().eq('key', key);
+        try {
+          await supabase.from('kv_store_8405be07').delete().eq('key', `system_env_var:${key}`);
+        } catch {}
       }
+      const nowIso = new Date().toISOString();
       for (const [key, val] of Object.entries(values)) {
         if (!val && !clearKeys.includes(key)) continue;
         if (val) {
           await supabase
             .from('system_settings')
-            .upsert({ setting_key: key, setting_value: val, updated_at: new Date().toISOString() });
+            .upsert({ setting_key: key, setting_value: val, updated_at: nowIso });
           await supabase
             .from('app_env_vars')
-            .upsert({ key, value: val, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+            .upsert({ key, value: val, updated_at: nowIso }, { onConflict: 'key' });
+          try {
+            await supabase
+              .from('kv_store_8405be07')
+              .upsert({ key: `system_env_var:${key}`, value: { key, value: val, updated_at: nowIso } });
+          } catch {}
         }
       }
       return { success: true };

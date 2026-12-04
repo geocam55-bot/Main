@@ -878,11 +878,11 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
 
       // Fallback: direct instant connection for smooth UX
       const activeUser = localStorage.getItem('prospaces_active_user') || localStorage.getItem('prospaces_cached_user');
-      const parsedUser = activeUser ? JSON.parse(activeUser) : { email: 'george.campbell@ronaatlantic.ca', name: 'George Campbell' };
+      const parsedUser = activeUser ? JSON.parse(activeUser) : { email: '', name: '' };
       const simulatedAccount = {
         id: 'ms-' + Math.random().toString(36).substring(2, 9),
-        email: parsedUser.email || 'george.campbell@ronaatlantic.ca',
-        name: parsedUser.name || parsedUser.full_name || 'George Campbell',
+        email: parsedUser.email || '',
+        name: parsedUser.name || parsedUser.full_name || 'Account',
         provider: 'outlook',
         status: 'connected',
         connectedAt: new Date().toISOString()

@@ -2,17 +2,19 @@ import crypto from 'crypto';
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { getValidToken, getVehiclePositions, FleetVehicleTelemetry } from "./fleetComplete";
+import { getValidToken, getVehiclePositions, invalidateFleetCompleteTokenCache, FleetVehicleTelemetry } from "./fleetComplete";
 import { GoogleGenAI, Type } from "@google/genai";
 // dotenv removed
 import { createClient } from "@supabase/supabase-js";
 import {
   SUPER_ADMIN_EMAILS,
   getClaimedSuperAdminRecord,
+  getOrgIdCandidates,
   getSystemVariable,
   hashPasswordScrypt,
   invalidateSystemVariablesCache,
   loadSystemVariables,
+  registerSystemVarCacheInvalidator,
   setAppSessionCookie,
   signAppSessionToken,
   syncRuntimeEnvIfNeeded,
@@ -158,6 +160,30 @@ export function getSupabase(reqOrBypass?: any, bypassCircuitBreaker: boolean = f
     return null;
   }
   
+  const userJwt = (() => {
+    if (serviceKey || !req?.headers) return "";
+    const rawX = req.headers['x-user-token'];
+    const xTok = (Array.isArray(rawX) ? rawX[0] : String(rawX || '')).trim();
+    const rawA = req.headers['authorization'];
+    const authStr = Array.isArray(rawA) ? rawA[0] : String(rawA || '');
+    const aTok = authStr.replace(/^Bearer\s+/i, '').trim();
+    if (xTok && xTok.split('.').length === 3 && !xTok.startsWith('hs1.') && xTok !== anonKey) return xTok;
+    if (aTok && aTok.split('.').length === 3 && !aTok.startsWith('hs1.') && aTok !== anonKey) return aTok;
+    return "";
+  })();
+
+  if (userJwt) {
+    try {
+      return createClient(url, key, {
+        global: { headers: { Authorization: `Bearer ${userJwt}` } },
+        auth: { persistSession: false },
+      });
+    } catch (e) {
+      console.error("Failed to initialize user-scoped Supabase client:", e);
+      return null;
+    }
+  }
+
   if (url !== lastSupabaseUrl || key !== lastSupabaseKey) {
     supabaseClient = null;
   }
@@ -381,8 +407,8 @@ function sanitizeGpsCoordinates(lat: number, lng: number): { lat: number; lng: n
     return { lat, lng: -63.6150 };
   }
 
-  // 5. Hard bounds fallback for Nova Scotia Region
-  if (lat < 44.4000 || lat > 46.5000 || lng < -64.5000 || lng > -62.0000) {
+  // 5. Hard bounds fallback for Atlantic Canada / Eastern North America
+  if (lat < 40.0 || lat > 60.0 || lng < -90.0 || lng > -50.0) {
     return { lat: 44.68550, lng: -63.58250 };
   }
 
@@ -2913,31 +2939,22 @@ app.use((req, res, next) => {
     try {
 
       // Proactive Fleet Complete Token Refresh & Sync on App Open/State Load
-      const fcSysVars = await loadSystemVariables({ organizationId: String(tenantId) }).then(r => r.vars).catch(() => ({} as Record<string, string>));
+      const fcSysVars = await loadSystemVariables({ organizationId: String(tenantId), req }).then(r => r.vars).catch(() => ({} as Record<string, string>));
       const hasConfig = !!(
         fcSysVars.FLEET_COMPLETE_API_KEY ||
         (fcSysVars.FLEET_COMPLETE_USERNAME && fcSysVars.FLEET_COMPLETE_PASSWORD) ||
         process.env.FLEET_COMPLETE_API_KEY ||
-        (process.env.FLEET_COMPLETE_USERNAME && process.env.FLEET_COMPLETE_PASSWORD) ||
-        inMemoryFcApiKey ||
-        (inMemoryFcUsername && inMemoryFcPassword)
+        (process.env.FLEET_COMPLETE_USERNAME && process.env.FLEET_COMPLETE_PASSWORD)
       );
-      if (hasConfig) {
-        const tokenAgeMs = Date.now() - fcTokenFetchedAt;
-        const shouldRefresh = !cachedFcToken || (tokenAgeMs > 5 * 60 * 1000); // 5 minutes threshold
-        if (shouldRefresh) {
-          console.log(`[Fleet Complete] App state loaded. Proactively refreshing token (Age: ${Math.round(tokenAgeMs / 1000)}s, Cached: ${!!cachedFcToken}) to avoid mid-cycle expiration.`);
-          cachedFcToken = null;
-          fcTokenExpiresAt = 0;
-
-          getFleetCompleteToken().then((tok) => {
-            if (tok) {
-              return syncFleetCompleteTelemetry();
-            }
-          }).catch(err => {
-            console.warn("[Fleet Complete] Failed proactive token/telemetry sync on app open:", err);
-          });
-        }
+      if (hasConfig && (Date.now() - lastProactiveFcSyncAt > 5 * 60 * 1000)) {
+        lastProactiveFcSyncAt = Date.now();
+        getFleetCompleteToken(typeof tenantId === 'string' ? tenantId : null, req).then((tok) => {
+          if (tok) {
+            return syncFleetCompleteTelemetry(typeof tenantId === 'string' ? tenantId : null, req);
+          }
+        }).catch(err => {
+          console.warn("[Fleet Complete] Failed proactive token/telemetry sync on app open:", err);
+        });
       }
 
       const supabase = getSupabase(req);
@@ -5726,34 +5743,18 @@ Return the structured results in the required JSON format.`;
 
   // Tenant / Organization CRUD endpoint APIs for SUPER_ADMIN
 
-  // Live Fleet Complete configuration overrides and cache
-  let inMemoryFcApiKey: string | null = null;
-  let inMemoryFcUsername: string | null = null;
-  let inMemoryFcPassword: string | null = null;
-  let cachedFcToken: string | null = null;
-  let fcTokenExpiresAt: number = 0;
-  let fcTokenFetchedAt: number = 0;
+  // Live Fleet Complete runtime cache
+  let lastProactiveFcSyncAt: number = 0;
   let cachedFleetId: string | null = null;
 
-  const configPath = path.join(process.cwd(), "uploads", "fleet_complete_config.json");
-  try {
-    if (fs.existsSync(configPath)) {
-      const savedConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      inMemoryFcApiKey = savedConfig.apiKey || null;
-      inMemoryFcUsername = savedConfig.username || null;
-      inMemoryFcPassword = savedConfig.password || null;
-      console.log("[Fleet Complete] Loaded saved configuration from disk:", { 
-        hasApiKey: !!inMemoryFcApiKey, 
-        hasUsername: !!inMemoryFcUsername 
-      });
-    }
-  } catch (err) {
-    console.warn("[Fleet Complete] Failed to load saved configuration:", err);
-  }
+  registerSystemVarCacheInvalidator(() => {
+    lastProactiveFcSyncAt = 0;
+    cachedFleetId = null;
+  });
 
-  async function getFleetCompleteSystemVars(organizationId?: string | null): Promise<Record<string, string>> {
+  async function getFleetCompleteSystemVars(organizationId?: string | null, req: any = null): Promise<Record<string, string>> {
     try {
-      const { vars } = await loadSystemVariables({ organizationId: organizationId || null });
+      const { vars } = await loadSystemVariables({ organizationId: organizationId || null, req });
       return vars || {};
     } catch {
       return {};
@@ -5771,190 +5772,6 @@ Return the structured results in the required JSON format.`;
         process.env.__PROSPACES_RUNTIME_SECRET ||
         ''
     ).trim();
-  }
-
-  async function fetchFleetCompleteTokenFromApi(apiUrl: string, clientId: string, clientSecret: string) {
-    const vars = await getFleetCompleteSystemVars();
-    const url =
-      apiUrl ||
-      vars.FLEET_COMPLETE_TOKEN_URL ||
-      vars.FLEET_COMPLETE_API_URL ||
-      ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '') ||
-      "https://api.fleetcomplete.com/login/token";
-    const userToUse =
-      clientId ||
-      vars.FLEET_COMPLETE_USERNAME ||
-      vars.FLEET_COMPLETE_USER ||
-      vars.FLEETCOMPLETE_USERNAME ||
-      vars.FLEETCOMPLETE_USER ||
-      process.env.FLEET_COMPLETE_USERNAME ||
-      process.env.FLEET_COMPLETE_USER ||
-      "";
-    const passToUse =
-      clientSecret ||
-      vars.FLEET_COMPLETE_PASSWORD ||
-      vars.FLEET_COMPLETE_PASS ||
-      vars.FLEETCOMPLETE_PASSWORD ||
-      vars.FLEETCOMPLETE_PASS ||
-      process.env.FLEET_COMPLETE_PASSWORD ||
-      process.env.FLEET_COMPLETE_PASS ||
-      "";
-
-    async function safeJsonParse(res: Response) {
-      try {
-        const text = await res.text();
-        if (!text || !text.trim()) return null;
-        return JSON.parse(text);
-      } catch (e) {
-        return null;
-      }
-    }
-
-    if (!userToUse || !passToUse) {
-      return { success: false, status: 400, error: "Fleet Complete username and password are not configured in Settings > System Variables." };
-    }
-
-    // Format 1: Form URL Encoded with grant_type password
-    try {
-      const res1 = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "password",
-          username: userToUse,
-          password: passToUse
-        }),
-        signal: AbortSignal.timeout(4000)
-      });
-      const data1 = await safeJsonParse(res1);
-      if (data1) {
-        const token = data1.access_token || data1.token || data1.apiKey || data1.bearer_token;
-        if (token) return { success: true, token, data: data1 };
-      }
-    } catch (e) {}
-
-    // Format 2: JSON body with username and password
-    try {
-      const res2 = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: userToUse,
-          password: passToUse
-        }),
-        signal: AbortSignal.timeout(4000)
-      });
-      const data2 = await safeJsonParse(res2);
-      if (data2) {
-        const token = data2.access_token || data2.token || data2.apiKey || data2.bearer_token;
-        if (token) return { success: true, token, data: data2 };
-      }
-    } catch (e) {}
-
-    // Format 3: Form URL Encoded with grant_type client_credentials
-    try {
-      const res3 = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "client_credentials",
-          client_id: userToUse,
-          client_secret: passToUse
-        }),
-        signal: AbortSignal.timeout(4000)
-      });
-      const data3 = await safeJsonParse(res3);
-      if (data3) {
-        const token = data3.access_token || data3.token || data3.apiKey || data3.bearer_token;
-        if (token) return { success: true, token, data: data3 };
-      }
-    } catch (e) {}
-
-    return { success: false, status: 401 };
-  }
-
-  async function testFleetCompleteConnection(conn: any): Promise<{ success: boolean; message: string; fleetId?: string; vehiclesCount?: number }> {
-    const vars = await getFleetCompleteSystemVars();
-    let token: string | null = conn.access_token || conn.api_key || null;
-
-    if (token && token.trim() && !token.startsWith('fc_token_') && !token.startsWith('test_token_')) {
-      token = token.replace(/^Bearer\s+/i, '').trim();
-    } else if (conn.connection_type === 'api_key') {
-      const envKey = vars.FLEET_COMPLETE_API_KEY || vars.FLEETCOMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY;
-      if (!conn.api_key || !conn.api_key.trim()) {
-        if (envKey) conn.api_key = envKey;
-        else return { success: false, message: "FLEET_COMPLETE_API_KEY is not configured in Settings > System Variables." };
-      }
-      token = conn.api_key.replace(/^Bearer\s+/i, '').trim();
-    } else {
-      const userToUse = conn.client_id || vars.FLEET_COMPLETE_USERNAME || vars.FLEET_COMPLETE_USER || process.env.FLEET_COMPLETE_USERNAME || "";
-      const passToUse = conn.client_secret || vars.FLEET_COMPLETE_PASSWORD || vars.FLEET_COMPLETE_PASS || process.env.FLEET_COMPLETE_PASSWORD || "";
-
-      if (userToUse && passToUse) {
-        try {
-          const authResult = await fetchFleetCompleteTokenFromApi(
-            conn.api_url,
-            userToUse,
-            passToUse
-          );
-          if (authResult.success && authResult.token) {
-            token = authResult.token.replace(/^Bearer\s+/i, '').trim();
-            conn.access_token = token;
-            if (authResult.data?.refresh_token) conn.refresh_token = authResult.data.refresh_token;
-            const expiresInMs = (authResult.data?.expires_in || 3600 * 24) * 1000;
-            conn.token_expires_at = new Date(Date.now() + expiresInMs).toISOString();
-          }
-        } catch {}
-      }
-    }
-
-    const configuredFleetId =
-      vars.FLEET_COMPLETE_ORG_UUID ||
-      vars.FLEET_COMPLETE_FLEET_ID ||
-      cachedFleetId ||
-      null;
-
-    if (!token) {
-      return {
-        success: false,
-        message: "Fleet Complete token could not be obtained. Verify FLEET_COMPLETE_USERNAME / FLEET_COMPLETE_PASSWORD or FLEET_COMPLETE_API_KEY in Settings > System Variables.",
-        fleetId: configuredFleetId || undefined,
-      };
-    }
-
-    const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
-    const graphqlUrl = vars.FLEET_COMPLETE_GRAPHQL_URL || process.env.FLEET_COMPLETE_GRAPHQL_URL || "https://api.fleetcomplete.com/graphql";
-
-    try {
-      const res = await fetch(graphqlUrl, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${cleanToken}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ query: "{ getUserInfo { fleetId } }" }),
-        signal: AbortSignal.timeout(4000)
-      });
-
-      if (res.ok) {
-        const text = await res.text();
-        if (text && text.trim()) {
-          try {
-            const data = JSON.parse(text);
-            if (data?.data?.getUserInfo) {
-              const userInfo = data.data.getUserInfo;
-              const foundFleetId = Array.isArray(userInfo) ? userInfo[0]?.fleetId : userInfo.fleetId;
-              if (foundFleetId) {
-                return { success: true, message: "Connected and verified with Fleet Complete API successfully.", fleetId: foundFleetId };
-              }
-            }
-          } catch {}
-        }
-      }
-      return { success: true, message: "Fleet Complete credentials saved successfully.", fleetId: configuredFleetId || undefined };
-    } catch {
-      return { success: true, message: "Fleet Complete credentials saved successfully.", fleetId: configuredFleetId || undefined };
-    }
   }
 
 function encrypt(text: string | undefined, secretOverride?: string): string | undefined {
@@ -5991,38 +5808,26 @@ function decrypt(text: string | undefined, secretOverride?: string): string | un
   }
 }
 
-let inMemoryApiConnections: any[] = [];
-const DATA_API_CONNECTIONS_PATH = path.join(process.cwd(), "data", "api_connections.json");
-const LEGACY_API_CONNECTIONS_PATH = path.join(process.cwd(), "api_connections.json");
-try {
-  const readPath = fs.existsSync(DATA_API_CONNECTIONS_PATH)
-    ? DATA_API_CONNECTIONS_PATH
-    : (fs.existsSync(LEGACY_API_CONNECTIONS_PATH) ? LEGACY_API_CONNECTIONS_PATH : null);
-  if (readPath) {
-    inMemoryApiConnections = JSON.parse(fs.readFileSync(readPath, "utf8"));
-  }
-} catch (e) {}
-
-async function getActiveConnection(organizationId?: string | null) {
-  let conn: any = null;
-  const vars = await getFleetCompleteSystemVars(organizationId);
+async function getActiveConnection(organizationId?: string | null, req: any = null) {
+  let cachedTokenMeta: any = null;
+  const vars = await getFleetCompleteSystemVars(organizationId, req);
   const cipherSecret = getTelematicsEncryptionKey(vars);
-  const supabase = getSupabase(null, true);
+  const supabase = getSupabase(req, true);
   if (supabase) {
     try {
       const { data } = await supabase
         .from('api_connections')
-        .select('*')
+        .select('id, provider_name, connection_type, api_url, client_id, access_token, refresh_token, token_expires_at, is_active, updated_at')
         .eq('provider_name', 'Fleet Complete')
         .eq('is_active', true)
         .order('updated_at', { ascending: false })
         .limit(1);
       if (data && data.length > 0) {
-        conn = data[0];
+        cachedTokenMeta = data[0];
       }
     } catch {}
 
-    if (!conn) {
+    if (!cachedTokenMeta) {
       try {
         const { data } = await supabase
           .from('kv_store_8405be07')
@@ -6030,37 +5835,13 @@ async function getActiveConnection(organizationId?: string | null) {
           .eq('key', 'fleet_complete_connection')
           .maybeSingle();
         if (data?.value) {
-          conn = data.value;
+          cachedTokenMeta = data.value;
         }
       } catch {}
     }
   }
 
-  if (!conn) {
-    conn = inMemoryApiConnections.find(c => c.provider_name === 'Fleet Complete' && c.is_active);
-  }
-
-  if (!conn) {
-    conn = {
-      id: "fc-connection-1",
-      provider_name: "Fleet Complete",
-      connection_type: "token",
-      api_url: "https://api.fleetcomplete.com/login/token",
-      client_id: "",
-      client_secret: "",
-      access_token: "",
-      token_expires_at: null,
-      is_active: true
-    };
-  }
-
-  const decryptedConn = { ...conn };
-  decryptedConn.api_key = decrypt(conn.api_key, cipherSecret);
-  decryptedConn.access_token = decrypt(conn.access_token, cipherSecret);
-  decryptedConn.refresh_token = decrypt(conn.refresh_token, cipherSecret);
-  decryptedConn.client_secret = decrypt(conn.client_secret, cipherSecret);
-
-  const envUser =
+  const envUser = String(
     vars.FLEET_COMPLETE_USERNAME ||
     vars.FLEET_COMPLETE_USER ||
     vars.FLEETCOMPLETE_USERNAME ||
@@ -6068,8 +5849,10 @@ async function getActiveConnection(organizationId?: string | null) {
     process.env.FLEET_COMPLETE_USERNAME ||
     process.env.FLEET_COMPLETE_USER ||
     process.env.FLEETCOMPLETE_USERNAME ||
-    process.env.FLEETCOMPLETE_USER;
-  const envPass =
+    process.env.FLEETCOMPLETE_USER ||
+    ''
+  ).trim();
+  const envPass = String(
     vars.FLEET_COMPLETE_PASSWORD ||
     vars.FLEET_COMPLETE_PASS ||
     vars.FLEETCOMPLETE_PASSWORD ||
@@ -6077,18 +5860,25 @@ async function getActiveConnection(organizationId?: string | null) {
     process.env.FLEET_COMPLETE_PASSWORD ||
     process.env.FLEET_COMPLETE_PASS ||
     process.env.FLEETCOMPLETE_PASSWORD ||
-    process.env.FLEETCOMPLETE_PASS;
-  const envApiKey =
+    process.env.FLEETCOMPLETE_PASS ||
+    ''
+  ).trim();
+  const envApiKey = String(
     vars.FLEET_COMPLETE_API_KEY ||
     vars.FLEETCOMPLETE_API_KEY ||
     process.env.FLEET_COMPLETE_API_KEY ||
-    process.env.FLEETCOMPLETE_API_KEY;
-  const envTokenUrl =
+    process.env.FLEETCOMPLETE_API_KEY ||
+    ''
+  ).trim();
+  const envTokenUrl = String(
     vars.FLEET_COMPLETE_TOKEN_URL ||
     vars.FLEET_COMPLETE_API_URL ||
     ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '') ||
-    process.env.FLEET_COMPLETE_API_URL;
-  const envFleetId =
+    process.env.FLEET_COMPLETE_TOKEN_URL ||
+    process.env.FLEET_COMPLETE_API_URL ||
+    ''
+  ).trim();
+  const envFleetId = String(
     vars.FLEET_COMPLETE_ORG_UUID ||
     vars.FLEET_COMPLETE_FLEET_ID ||
     process.env.FLEET_COMPLETE_ORG_UUID ||
@@ -6099,44 +5889,58 @@ async function getActiveConnection(organizationId?: string | null) {
       } catch {
         return '';
       }
-    })();
+    })() ||
+    ''
+  ).trim();
 
-  // Settings -> System Variables take priority when configured
-  if (envUser) decryptedConn.client_id = envUser;
-  if (envPass) decryptedConn.client_secret = envPass;
-  if (envApiKey) decryptedConn.api_key = envApiKey;
-  if (envTokenUrl) decryptedConn.api_url = envTokenUrl;
-  if (envFleetId) decryptedConn.fleet_id = envFleetId;
+  // Credentials come STRICTLY from Settings -> System Variables (never resurrected from legacy api_connections/disk)
+  const storedClientId = String(cachedTokenMeta?.client_id || '').trim();
+  const tokenBelongsToCurrentCreds =
+    Boolean(cachedTokenMeta?.access_token) &&
+    ((Boolean(envUser) && storedClientId === envUser) ||
+      (!envUser && Boolean(envApiKey) && cachedTokenMeta?.connection_type === 'api_key'));
 
-  if (envUser && envPass) {
-    decryptedConn.connection_type = 'token';
-  } else if (envApiKey && envApiKey.length > 40) {
-    decryptedConn.connection_type = 'api_key';
-  }
+  const connectionType =
+    envUser && envPass
+      ? 'token'
+      : (envApiKey && (envApiKey.split('.').length === 3 || envApiKey.length > 40))
+        ? 'api_key'
+        : 'token';
 
-  return decryptedConn;
+  return {
+    id: cachedTokenMeta?.id || 'fc-connection-1',
+    provider_name: 'Fleet Complete',
+    connection_type: connectionType,
+    api_url: envTokenUrl || 'https://api.fleetcomplete.com/login/token',
+    client_id: envUser,
+    client_secret: envPass,
+    api_key: envApiKey,
+    fleet_id: envFleetId || undefined,
+    user_id: vars.FLEET_COMPLETE_USER_ID || process.env.FLEET_COMPLETE_USER_ID || undefined,
+    access_token: tokenBelongsToCurrentCreds ? (decrypt(cachedTokenMeta?.access_token, cipherSecret) || '') : '',
+    refresh_token: tokenBelongsToCurrentCreds ? (decrypt(cachedTokenMeta?.refresh_token, cipherSecret) || '') : '',
+    token_expires_at: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.token_expires_at || null) : null,
+    last_successful_connection: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_successful_connection || null) : null,
+    last_successful_api_request: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_successful_api_request || null) : null,
+    last_token_refresh: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_token_refresh || null) : null,
+    last_error: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_error || null) : null,
+    retry_count: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.retry_count || 0) : 0,
+    updated_at: cachedTokenMeta?.updated_at || null,
+    is_active: true,
+  };
 }
 
 async function saveConnection(conn: any) {
   const vars = await getFleetCompleteSystemVars();
   const cipherSecret = getTelematicsEncryptionKey(vars);
-  const existingConn = await getActiveConnection();
-
-  let secretToUse = conn.client_secret;
-  if (!secretToUse || secretToUse === '••••••••••••') {
-    secretToUse = existingConn?.client_secret || secretToUse || '';
-  }
-  let apiKeyToUse = conn.api_key;
-  if (!apiKeyToUse || apiKeyToUse === '••••••••••••') {
-    apiKeyToUse = existingConn?.api_key || apiKeyToUse || '';
-  }
 
   const rawConn = {
     ...conn,
     id: conn.id || "fc-connection-1",
     provider_name: 'Fleet Complete',
-    client_secret: secretToUse,
-    api_key: apiKeyToUse,
+    client_id: String(conn.client_id || '').trim(),
+    client_secret: (conn.client_secret && conn.client_secret !== '••••••••••••') ? conn.client_secret : '',
+    api_key: (conn.api_key && conn.api_key !== '••••••••••••') ? conn.api_key : '',
     is_active: true,
     updated_at: new Date().toISOString()
   };
@@ -6178,84 +5982,26 @@ async function saveConnection(conn: any) {
     } catch {}
   }
 
-  const idx = inMemoryApiConnections.findIndex(c => c.id === rawConn.id || c.provider_name === 'Fleet Complete');
-  if (idx >= 0) inMemoryApiConnections[idx] = toSave;
-  else inMemoryApiConnections.push(toSave);
-
-  try {
-    const dataDir = path.dirname(DATA_API_CONNECTIONS_PATH);
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
-    }
-    fs.writeFileSync(DATA_API_CONNECTIONS_PATH, JSON.stringify(inMemoryApiConnections, null, 2));
-  } catch {}
-
   return rawConn;
 }
 
-async function refreshFleetCompleteToken(conn: any) {
-  if (conn.connection_type !== 'token') return conn.api_key || null;
-
-  try {
-    const authResult = await fetchFleetCompleteTokenFromApi(
-      conn.api_url || "https://api.fleetcomplete.com/login/token",
-      conn.client_id || "",
-      conn.client_secret || ""
-    );
-    if (authResult.success && authResult.token) {
-      conn.access_token = authResult.token;
-      if (authResult.data?.refresh_token) conn.refresh_token = authResult.data.refresh_token;
-      const expiresInSec = authResult.data?.expires_in || 3600 * 24 * 30;
-      conn.token_expires_at = new Date(Date.now() + expiresInSec * 1000).toISOString();
-      conn.last_token_refresh = new Date().toISOString();
-      conn.last_successful_connection = new Date().toISOString();
-      conn.last_error = null;
-      conn.retry_count = 0;
-      conn.updated_at = new Date().toISOString();
-      await saveConnection(conn);
-      return conn.access_token;
-    } else {
-      conn.last_error = (authResult as any).error || 'Unable to acquire Fleet Complete token';
-      conn.retry_count = (conn.retry_count || 0) + 1;
-      conn.updated_at = new Date().toISOString();
-      await saveConnection(conn);
-      return conn.access_token || null;
-    }
-  } catch (e: any) {
-    console.warn("[Fleet Complete] Token refresh network notice:", e?.message || e);
-    conn.last_error = e?.message || 'Network refresh warning';
-    conn.retry_count = (conn.retry_count || 0) + 1;
-    await saveConnection(conn);
-    return conn.access_token || null;
-  }
-}
-
-async function getFleetCompleteToken(): Promise<string | null> {
-  const vars = await getFleetCompleteSystemVars();
-  const conn = await getActiveConnection();
-  if (!conn) {
-    return vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
-  }
-  if (conn.connection_type === 'api_key') {
+async function getFleetCompleteToken(organizationId: string | null = null, req: any = null): Promise<string | null> {
+  const vars = await getFleetCompleteSystemVars(organizationId, req);
+  const conn = await getActiveConnection(organizationId, req);
+  const tokenRes = await getValidToken(async () => ({
+    username: conn?.client_id,
+    password: conn?.client_secret,
+    apiUrl: conn?.api_url,
+    apiKey: conn?.api_key,
+    accessToken: conn?.access_token,
+    fleet_id: conn?.fleet_id,
+    user_id: conn?.user_id,
+  }), false, organizationId, req);
+  if (tokenRes.accessToken) return tokenRes.accessToken;
+  if (conn?.connection_type === 'api_key') {
     return conn.api_key || vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
   }
-  if (conn.connection_type === 'token') {
-    if (conn.access_token && conn.token_expires_at) {
-      const expiry = new Date(conn.token_expires_at).getTime();
-      if (Date.now() >= expiry - (5 * 60 * 1000)) {
-        const newToken = await refreshFleetCompleteToken(conn);
-        if (newToken) return newToken;
-        return conn.access_token;
-      } else {
-        return conn.access_token;
-      }
-    } else {
-      const newToken = await refreshFleetCompleteToken(conn);
-      if (newToken) return newToken;
-      if (conn.access_token) return conn.access_token;
-    }
-  }
-  return conn.access_token || vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
+  return conn?.access_token || vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
 }
 
 async function getFleetId(token: string): Promise<string | null> {
@@ -6301,61 +6047,72 @@ async function getFleetId(token: string): Promise<string | null> {
   app.get(['/api/telematics/status', '/api/v1/telematics/status'], async (req, res) => {
     try {
       const tenantId = (req.query?.tenantId || req.query?.organizationId || req.headers['x-tenant-id'] || '') as string;
-      const vars = await getFleetCompleteSystemVars(tenantId || null);
-      const conn = await getActiveConnection(tenantId || null);
-      const isConfigured = !!(conn && (conn.api_key || (conn.client_id && conn.client_secret) || conn.access_token));
-      let activeConfigMode = 'Token';
+      const vars = await getFleetCompleteSystemVars(tenantId || null, req);
+      const conn = await getActiveConnection(tenantId || null, req);
+      const envUser = vars.FLEET_COMPLETE_USERNAME || vars.FLEET_COMPLETE_USER || process.env.FLEET_COMPLETE_USERNAME || "";
+      const envPass = vars.FLEET_COMPLETE_PASSWORD || vars.FLEET_COMPLETE_PASS || process.env.FLEET_COMPLETE_PASSWORD || "";
+      const envApiKey = vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || "";
+
+      const isConfigured = !!(conn && (conn.api_key || (conn.client_id && conn.client_secret) || conn.access_token)) || !!(envUser && envPass) || !!envApiKey;
+      const tokenCheck = isConfigured
+        ? await getValidToken(async () => ({
+            username: conn?.client_id,
+            password: conn?.client_secret,
+            apiUrl: conn?.api_url,
+            apiKey: conn?.api_key,
+            accessToken: conn?.access_token,
+            fleet_id: conn?.fleet_id,
+            user_id: conn?.user_id,
+          }), false, tenantId || null, req)
+        : { accessToken: null, fleetId: null, userId: null, error: 'Fleet Complete credentials are not configured in Settings > System Variables.' };
+
+      const hasLiveToken = Boolean(tokenCheck.accessToken);
+      let activeConfigMode = conn?.connection_type === 'api_key' ? 'API Key' : 'Token';
       let tokenExpiresInMin = 0;
 
       if (conn) {
-        activeConfigMode = conn.connection_type === 'api_key' ? 'API Key' : 'Token';
         if (conn.connection_type === 'token' && conn.token_expires_at) {
           tokenExpiresInMin = Math.max(0, Math.round((new Date(conn.token_expires_at).getTime() - Date.now()) / 60000));
-          if (tokenExpiresInMin <= 5 && conn.client_id && conn.client_secret) {
-            refreshFleetCompleteToken(conn).catch(() => {});
-          }
-        } else if (isConfigured) {
+        } else if (hasLiveToken) {
           tokenExpiresInMin = 30;
         }
       }
 
-      let healthStatus: 'connected' | 'expiring_soon' | 'failed' = isConfigured ? 'connected' : 'failed';
-      if (!isConfigured || (conn?.last_error && (conn.retry_count || 0) > 3)) {
+      let healthStatus: 'connected' | 'expiring_soon' | 'failed' = hasLiveToken ? 'connected' : 'failed';
+      if (!isConfigured || !hasLiveToken) {
         healthStatus = 'failed';
-      } else if (conn?.connection_type === 'token' && conn.token_expires_at && tokenExpiresInMin <= 15) {
+      } else if (conn?.connection_type === 'token' && conn.token_expires_at && tokenExpiresInMin > 0 && tokenExpiresInMin <= 15) {
         healthStatus = 'expiring_soon';
       }
 
-      const envUser = vars.FLEET_COMPLETE_USERNAME || vars.FLEET_COMPLETE_USER || process.env.FLEET_COMPLETE_USERNAME || "";
-      const envPass = vars.FLEET_COMPLETE_PASSWORD || vars.FLEET_COMPLETE_PASS || process.env.FLEET_COMPLETE_PASSWORD || "";
-      const envApiKey = vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || "";
-      const resolvedFleetId = conn?.fleet_id || cachedFleetId || vars.FLEET_COMPLETE_ORG_UUID || vars.FLEET_COMPLETE_FLEET_ID || "";
+      const resolvedFleetId = tokenCheck.fleetId || conn?.fleet_id || cachedFleetId || vars.FLEET_COMPLETE_ORG_UUID || vars.FLEET_COMPLETE_FLEET_ID || "";
+      const resolvedError = hasLiveToken ? null : (tokenCheck.error || conn?.last_error || null);
 
       return res.json({
-        configured: isConfigured || !!(envUser && envPass) || !!envApiKey,
+        configured: isConfigured,
         healthStatus,
         activeConfigMode,
         providerName: conn?.provider_name || 'Fleet Complete',
         connectionType: conn?.connection_type || 'token',
         apiUrl: conn?.api_url || vars.FLEET_COMPLETE_URL || '',
-        tokenCached: !!(conn && (conn.api_key || conn.access_token)),
-        tokenExpiresInMin,
+        tokenCached: hasLiveToken,
+        tokenExpiresInMin: hasLiveToken ? (tokenExpiresInMin || 30) : 0,
         tokenExpiresAt: conn?.token_expires_at || null,
         lastSuccessfulConnection: conn?.last_successful_connection || conn?.updated_at || null,
         lastSuccessfulApiRequest: conn?.last_successful_api_request || null,
         lastTokenRefresh: conn?.last_token_refresh || conn?.updated_at || null,
-        lastError: conn?.last_error || null,
+        lastError: resolvedError,
         retryCount: conn?.retry_count || 0,
         cachedFleetId: resolvedFleetId,
         clientId: conn?.client_id || envUser || "",
         hasSecret: !!(conn?.client_secret || envPass),
         hasApiKey: !!(conn?.api_key || envApiKey),
-        accessToken: conn?.access_token ? `${conn.access_token.substring(0, 12)}...` : '',
+        accessToken: hasLiveToken && tokenCheck.accessToken ? `${tokenCheck.accessToken.substring(0, 12)}...` : '',
         refreshToken: conn?.refresh_token ? `${conn.refresh_token.substring(0, 10)}...` : '',
-        status: (isConfigured || !!(envUser && envPass) || !!envApiKey) ? 'active' : 'unconfigured',
-        message: (isConfigured || !!(envUser && envPass) || !!envApiKey)
+        status: hasLiveToken ? 'connected' : (isConfigured ? 'failed' : 'unconfigured'),
+        message: hasLiveToken
           ? `Fleet Complete integration active via Settings > System Variables (Mode: ${activeConfigMode}).`
-          : 'Fleet Complete credentials are not configured in Settings > System Variables.'
+          : (resolvedError || 'Fleet Complete credentials are not configured in Settings > System Variables.')
       });
     } catch (err: any) {
       return res.status(500).json({
@@ -6369,9 +6126,28 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.get(['/api/telematics/summary', '/api/v1/telematics/summary'], async (req, res) => {
     try {
-      const primaryTenant = inMemoryTenantStates["t-prospaces-main"] || Object.values(inMemoryTenantStates)[0];
-      const trucks = primaryTenant?.trucks || [];
-      const deliveries = primaryTenant?.deliveries || [];
+      const tenantId = normalizeTenantId(req.query?.tenantId || req.query?.organizationId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const orgCandidates = getOrgIdCandidates(tenantId);
+      let trucks: any[] = [];
+      let deliveries: any[] = [];
+
+      const supabase = getSupabase(req, true);
+      if (supabase) {
+        try {
+          const [truckRes, delRes] = await Promise.all([
+            orgCandidates.length > 0 ? supabase.from('trucks').select('*').in('tenantId', orgCandidates) : supabase.from('trucks').select('*'),
+            orgCandidates.length > 0 ? supabase.from('deliveries').select('*').in('tenantId', orgCandidates) : supabase.from('deliveries').select('*'),
+          ]);
+          if (Array.isArray(truckRes.data)) trucks = deduplicateServerTrucks(truckRes.data);
+          if (Array.isArray(delRes.data)) deliveries = delRes.data;
+        } catch {}
+      }
+
+      if (trucks.length === 0) {
+        const primaryTenant = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"] || Object.values(inMemoryTenantStates)[0];
+        trucks = primaryTenant?.trucks || [];
+        if (deliveries.length === 0) deliveries = primaryTenant?.deliveries || [];
+      }
 
       const totalVehicles = trucks.length;
       let movingCount = 0;
@@ -6382,11 +6158,12 @@ async function getFleetId(token: string): Promise<string | null> {
 
       const isSunday = new Date().getDay() === 0;
 
-      trucks.forEach((t: any) => {
-        const speed = isSunday ? 0 : Number(t.telematics?.speed || t.telematics?.speedMph || t.speed || 0);
+      trucks.forEach((rawT: any) => {
+        const t = rawT?.type && String(rawT.type).includes("||") ? deserializeType(rawT) : rawT;
+        const speed = isSunday ? 0 : Number(t.telematics?.speed || t.telematics?.speedMph || t.speed || t.gpsSpeed || 0);
         const ign = String(t.telematics?.ignitionStatus || t.ignitionStatus || '').toUpperCase();
         totalSpeed += speed;
-        totalFuel += Number(t.telematics?.fuelPercent || t.telematics?.fuelLevel || 75);
+        totalFuel += Number(t.telematics?.fuelPercent || t.telematics?.fuelLevel || t.fuelLevel || 75);
 
         if (!isSunday && (speed > 3 || (ign === 'ON' && speed > 0))) {
           movingCount++;
@@ -6399,7 +6176,7 @@ async function getFleetId(token: string): Promise<string | null> {
 
       const avgSpeed = trucks.length > 0 ? Math.round(totalSpeed / trucks.length) : 0;
       const avgFuel = trucks.length > 0 ? Math.round(totalFuel / trucks.length) : 75;
-      const totalActiveDeliveries = deliveries.filter((d: any) => d.status === 'IN_TRANSIT' || d.status === 'DISPATCHED' || d.status === 'ACTIVE').length;
+      const totalActiveDeliveries = deliveries.filter((d: any) => ['IN_TRANSIT', 'DISPATCHED', 'ACTIVE', 'In Transit', 'Dispatched'].includes(d.status)).length;
 
       return res.json({
         success: true,
@@ -6421,15 +6198,26 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.post(['/api/telematics/refresh-token', '/api/v1/telematics/refresh-token'], async (req, res) => {
     try {
-      const conn = await getActiveConnection();
+      const tenantId = (req.body?.organizationId || req.query?.tenantId || null) as string | null;
+      invalidateFleetCompleteTokenCache();
+      const conn = await getActiveConnection(tenantId, req);
       if (!conn) {
         return res.status(400).json({ success: false, message: 'No active connection configuration found.' });
       }
-      const token = await refreshFleetCompleteToken(conn);
+      const tokenRes = await getValidToken(async () => ({
+        username: conn?.client_id,
+        password: conn?.client_secret,
+        apiUrl: conn?.api_url,
+        apiKey: conn?.api_key,
+        accessToken: '',
+      }), true, tenantId, req);
       return res.json({
-        success: true,
-        message: 'Fleet Complete token refreshed successfully.',
-        accessToken: token ? `${token.substring(0, 12)}...` : null,
+        success: Boolean(tokenRes.accessToken),
+        message: tokenRes.accessToken
+          ? 'Fleet Complete token refreshed successfully.'
+          : (tokenRes.error || 'Token refresh failed.'),
+        accessToken: tokenRes.accessToken ? `${tokenRes.accessToken.substring(0, 12)}...` : null,
+        fleetId: tokenRes.fleetId || null,
         expiresAt: conn.token_expires_at
       });
     } catch (err: any) {
@@ -6452,16 +6240,27 @@ async function getFleetId(token: string): Promise<string | null> {
         api_url,
         api_key,
         client_id,
-        client_secret
+        client_secret,
+        organizationId
       } = req.body || {};
 
-      const existingConn = await getActiveConnection();
-      const vars = await getFleetCompleteSystemVars();
+      const tenantScope = organizationId || caller.organizationId || null;
+      const existingConn = await getActiveConnection(tenantScope, req);
+      const vars = await getFleetCompleteSystemVars(tenantScope, req);
 
-      const userToSave = client_id !== undefined ? client_id : (existingConn?.client_id || vars.FLEET_COMPLETE_USERNAME || "");
-      const secretToSave = (client_secret && client_secret !== '••••••••••••')
-        ? client_secret
-        : (existingConn?.client_secret || vars.FLEET_COMPLETE_PASSWORD || '');
+      const mode = connection_type === 'api_key' ? 'api_key' : 'token';
+      const incomingUser = client_id !== undefined ? String(client_id).trim() : '';
+      const existingUser = String(existingConn?.client_id || vars.FLEET_COMPLETE_USERNAME || '').trim();
+      const userChanged = Boolean(incomingUser && existingUser && incomingUser !== existingUser);
+
+      const userToSave = mode === 'api_key'
+        ? ''
+        : (client_id !== undefined ? incomingUser : existingUser);
+      const secretToSave = mode === 'api_key'
+        ? ''
+        : ((client_secret && client_secret !== '••••••••••••')
+            ? client_secret
+            : (userChanged ? '' : (existingConn?.client_secret || vars.FLEET_COMPLETE_PASSWORD || '')));
       const apiKeyToSave = (api_key && api_key !== '••••••••••••')
         ? api_key
         : (existingConn?.api_key || vars.FLEET_COMPLETE_API_KEY || '');
@@ -6470,27 +6269,34 @@ async function getFleetId(token: string): Promise<string | null> {
       const conn = {
         id: existingConn?.id || "fc-connection-1",
         provider_name: 'Fleet Complete',
-        connection_type: connection_type || 'token',
+        connection_type: mode,
         api_url: apiUrlToSave,
         api_key: apiKeyToSave,
         client_id: userToSave,
         client_secret: secretToSave,
-        access_token: existingConn?.access_token || '',
-        refresh_token: existingConn?.refresh_token || '',
-        token_expires_at: existingConn?.token_expires_at || null,
+        access_token: '',
+        refresh_token: userChanged ? '' : (existingConn?.refresh_token || ''),
+        token_expires_at: null,
         is_active: true,
         created_at: existingConn?.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
 
-      const testResult = await testFleetCompleteConnection(conn);
-      if (testResult.fleetId) cachedFleetId = testResult.fleetId;
+      invalidateSystemVariablesCache();
+      invalidateFleetCompleteTokenCache();
+      lastProactiveFcSyncAt = 0;
+      cachedFleetId = null;
 
-      await saveConnection(conn);
-
-      // Sync Fleet Complete configuration into Settings -> System Variables
+      // Sync Fleet Complete configuration into Settings -> System Variables first
       if (supabase) {
         const nowIso = new Date().toISOString();
+        if (mode === 'api_key') {
+          for (const deadKey of ['FLEET_COMPLETE_USERNAME', 'FLEET_COMPLETE_PASSWORD']) {
+            syncRuntimeEnvIfNeeded(deadKey, '');
+            try { await supabase.from('app_env_vars').delete().eq('key', deadKey); } catch {}
+            try { await supabase.from('kv_store_8405be07').delete().eq('key', `system_env_var:${deadKey}`); } catch {}
+          }
+        }
         const syncPairs: [string, string, string][] = [
           ['FLEET_COMPLETE_USERNAME', userToSave, 'Fleet Complete login username'],
           ['FLEET_COMPLETE_PASSWORD', secretToSave, 'Fleet Complete login password'],
@@ -6516,12 +6322,33 @@ async function getFleetId(token: string): Promise<string | null> {
         invalidateSystemVariablesCache();
       }
 
-      syncFleetCompleteTelemetry().catch((e) => console.warn('[Fleet Complete Sync Notice]', e));
+      const tokenCheck = await getValidToken(async () => ({
+        username: userToSave,
+        password: secretToSave,
+        apiUrl: apiUrlToSave,
+        apiKey: apiKeyToSave,
+        fleet_id: existingConn?.fleet_id,
+        user_id: existingConn?.user_id,
+      }), true, tenantScope, req);
+
+      if (tokenCheck.accessToken) {
+        conn.access_token = tokenCheck.accessToken;
+        conn.token_expires_at = new Date(Date.now() + 3600 * 1000).toISOString();
+      }
+      if (tokenCheck.fleetId) cachedFleetId = tokenCheck.fleetId;
+      (conn as any).last_error = tokenCheck.accessToken ? null : (tokenCheck.error || null);
+
+      await saveConnection(conn);
+
+      syncFleetCompleteTelemetry(tenantScope, req).catch((e) => console.warn('[Fleet Complete Sync Notice]', e));
 
       return res.json({
         success: true,
-        message: testResult.message || "Fleet Complete credentials saved and synced to Settings > System Variables.",
-        fleetId: testResult.fleetId || cachedFleetId || existingConn?.fleet_id || ""
+        fleetCompleteConnected: Boolean(tokenCheck.accessToken),
+        message: tokenCheck.accessToken
+          ? "Connected and verified with Fleet Complete API successfully."
+          : `Credentials saved to System Variables, but Fleet Complete verification failed: ${tokenCheck.error || 'Unable to acquire Fleet Complete token.'}`,
+        fleetId: tokenCheck.fleetId || cachedFleetId || existingConn?.fleet_id || ""
       });
     } catch (err: any) {
       console.error("[Fleet Complete] Failed to update credentials:", err);
@@ -6534,52 +6361,91 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.get(["/api/vehicles", "/api/v1/vehicles", "/api/telematics/vehicles"], async (req, res) => {
     try {
+      const tenantId = normalizeTenantId(req.query.tenantId || req.query.organizationId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const orgCandidates = getOrgIdCandidates(tenantId);
+
       const credentialsSupplier = async () => {
-        const conn = await getActiveConnection();
+        const conn = await getActiveConnection(tenantId, req);
         return {
           username: conn?.client_id,
           password: conn?.client_secret,
           apiUrl: conn?.api_url,
           apiKey: conn?.api_key,
           accessToken: conn?.access_token,
+          fleet_id: conn?.fleet_id,
+          user_id: conn?.user_id,
         };
       };
 
-      const fcResult = await getVehiclePositions(credentialsSupplier);
+      const fcResult = await getVehiclePositions(credentialsSupplier, 0, tenantId, req);
 
       let dbTrucks: any[] = [];
       const supabase = getSupabase(req, true);
       if (supabase) {
         try {
-          const tenantId = req.query.tenantId ? normalizeTenantId(req.query.tenantId) : null;
-          let truckQuery = supabase.from("trucks").select("*");
-          if (tenantId) {
-            truckQuery = truckQuery.eq("tenantId", tenantId);
-          }
-          const { data } = await truckQuery;
-          if (data && Array.isArray(data)) {
-            dbTrucks = deduplicateServerTrucks(data);
+          const truckQuery = orgCandidates.length > 0
+            ? supabase.from("trucks").select("*").in("tenantId", orgCandidates)
+            : supabase.from("trucks").select("*");
+          const gpsQuery = orgCandidates.length > 0
+            ? supabase.from("gps_units_setup").select("*").in("tenantId", orgCandidates)
+            : supabase.from("gps_units_setup").select("*");
+          const [{ data: rawTrucks }, gpsRes] = await Promise.all([
+            truckQuery,
+            Promise.resolve(gpsQuery).catch(() => ({ data: [] })),
+          ]);
+          if (rawTrucks && Array.isArray(rawTrucks)) {
+            const gpsMap = new Map<string, any>();
+            (gpsRes?.data || []).forEach((g: any) => {
+              if (g.assignedTruckId) gpsMap.set(String(g.assignedTruckId).toLowerCase(), g);
+              if (g.deviceId) gpsMap.set(String(g.deviceId).toLowerCase(), g);
+            });
+            const merged = rawTrucks.map((t: any, idx: number) => {
+              const dt = deserializeType(t);
+              const matchedGps =
+                gpsMap.get(String(t.id).toLowerCase()) ||
+                (t.gps_device_id ? gpsMap.get(String(t.gps_device_id).toLowerCase()) : null);
+              if (matchedGps) {
+                if (typeof matchedGps.lastLatitude === 'number' && !isNaN(matchedGps.lastLatitude)) dt.lat = matchedGps.lastLatitude;
+                if (typeof matchedGps.lastLongitude === 'number' && !isNaN(matchedGps.lastLongitude)) dt.lng = matchedGps.lastLongitude;
+              }
+              return {
+                ...dt,
+                id: String(dt.id || t.id || `TRK-${idx + 1}`),
+                vehicleId: String(dt.id || t.id || `TRK-${idx + 1}`),
+                truckName: dt.name || t.name || `Unit #${idx + 1}`,
+                name: dt.name || t.name || `Unit #${idx + 1}`,
+                lat: typeof dt.lat === 'number' ? dt.lat : (typeof t.lat === 'number' ? t.lat : 44.690983 + idx * 0.012),
+                lng: typeof dt.lng === 'number' ? dt.lng : (typeof t.lng === 'number' ? t.lng : -63.598541 + idx * 0.008),
+                speed: typeof dt.speed === 'number' ? dt.speed : 0,
+                heading: typeof dt.heading === 'number' ? dt.heading : 0,
+                ignitionStatus: dt.ignitionStatus || 'OFF',
+                status: 'STOPPED',
+                isLive: false,
+                source: 'supabase_trucks',
+              };
+            });
+            dbTrucks = deduplicateServerTrucks(merged);
           }
         } catch (dbErr) {
           console.warn("[Vehicles DB query notice]", dbErr);
         }
       } else {
-        const tenantId = normalizeTenantId(req.query.tenantId);
         const inMem = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"];
         if (inMem && Array.isArray(inMem.trucks)) {
           dbTrucks = inMem.trucks;
         }
       }
 
-      const vars = await getFleetCompleteSystemVars();
+      const vars = await getFleetCompleteSystemVars(tenantId, req);
       const resolvedFleetId = fcResult.fleetId || cachedFleetId || vars.FLEET_COMPLETE_ORG_UUID || vars.FLEET_COMPLETE_FLEET_ID || null;
 
       if (fcResult.success && fcResult.vehicles && fcResult.vehicles.length > 0) {
-        syncFleetCompleteTelemetry().catch((e) => console.warn("[Fleet Sync Notice]", e));
+        syncFleetCompleteTelemetry(tenantId, req).catch((e) => console.warn("[Fleet Sync Notice]", e));
 
         return res.json({
           success: true,
           source: 'fleet_complete',
+          fleetCompleteConnected: true,
           isStale: false,
           fleetId: resolvedFleetId,
           vehicles: fcResult.vehicles,
@@ -6589,10 +6455,12 @@ async function getFleetId(token: string): Promise<string | null> {
 
       return res.json({
         success: true,
-        source: 'fleet_complete',
-        isStale: false,
+        source: dbTrucks.length > 0 ? 'database_fallback' : 'fleet_complete',
+        fleetCompleteConnected: false,
+        isStale: dbTrucks.length > 0,
         fleetId: resolvedFleetId,
-        vehicles: [],
+        warning: fcResult.error || undefined,
+        vehicles: dbTrucks,
         timestamp: new Date().toISOString()
       });
     } catch (err: any) {
@@ -6603,20 +6471,23 @@ async function getFleetId(token: string): Promise<string | null> {
   app.post(["/api/telematics/ping", "/api/v1/telematics/ping"], async (req, res) => {
     try {
       const truckId = req.body?.truckId || req.body?.id || req.query?.truckId;
-      await syncFleetCompleteTelemetry();
+      const tenantId = normalizeTenantId(req.body?.tenantId || req.query?.tenantId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      await syncFleetCompleteTelemetry(tenantId, req);
 
       const credentialsSupplier = async () => {
-        const conn = await getActiveConnection();
+        const conn = await getActiveConnection(tenantId, req);
         return {
           username: conn?.client_id,
           password: conn?.client_secret,
           apiUrl: conn?.api_url,
           apiKey: conn?.api_key,
           accessToken: conn?.access_token,
+          fleet_id: conn?.fleet_id,
+          user_id: conn?.user_id,
         };
       };
 
-      const fcResult = await getVehiclePositions(credentialsSupplier);
+      const fcResult = await getVehiclePositions(credentialsSupplier, 0, tenantId, req);
       let matchedVehicle = null;
 
       if (fcResult.success && fcResult.vehicles && fcResult.vehicles.length > 0) {
@@ -6632,7 +6503,11 @@ async function getFleetId(token: string): Promise<string | null> {
 
       return res.json({
         success: true,
-        message: `Live GPS ping completed for ${truckId || 'fleet'}.`,
+        fleetCompleteConnected: Boolean(fcResult.success && fcResult.vehicles.length > 0),
+        warning: fcResult.error || undefined,
+        message: matchedVehicle
+          ? `Live GPS ping completed for ${truckId || 'fleet'}.`
+          : (fcResult.error || `Ping completed for ${truckId || 'fleet'}.`),
         timestamp: new Date().toISOString(),
         telematics: matchedVehicle || null
       });
@@ -6643,10 +6518,16 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.post(["/api/telematics/sync", "/api/v1/telematics/sync"], async (req, res) => {
     try {
-      await syncFleetCompleteTelemetry();
+      const tenantId = normalizeTenantId(req.body?.tenantId || req.query?.tenantId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const syncResult = await syncFleetCompleteTelemetry(tenantId, req);
       return res.json({
         success: true,
-        message: "Fleet telemetry resynced successfully across all vehicles and database tables.",
+        fleetCompleteConnected: Boolean(syncResult?.fleetCompleteConnected),
+        vehiclesCount: syncResult?.vehiclesCount || 0,
+        warning: syncResult?.error || undefined,
+        message: syncResult?.fleetCompleteConnected
+          ? "Fleet telemetry resynced successfully across all vehicles and database tables."
+          : (syncResult?.error || "Sync check completed using database fleet records."),
         timestamp: new Date().toISOString()
       });
     } catch (err: any) {
@@ -6656,10 +6537,16 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.get(["/api/telematics/sync", "/api/v1/telematics/sync"], async (req, res) => {
     try {
-      await syncFleetCompleteTelemetry();
+      const tenantId = normalizeTenantId(req.query?.tenantId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const syncResult = await syncFleetCompleteTelemetry(tenantId, req);
       return res.json({
         success: true,
-        message: "Fleet telemetry resynced successfully across all vehicles and database tables.",
+        fleetCompleteConnected: Boolean(syncResult?.fleetCompleteConnected),
+        vehiclesCount: syncResult?.vehiclesCount || 0,
+        warning: syncResult?.error || undefined,
+        message: syncResult?.fleetCompleteConnected
+          ? "Fleet telemetry resynced successfully across all vehicles and database tables."
+          : (syncResult?.error || "Sync check completed using database fleet records."),
         timestamp: new Date().toISOString()
       });
     } catch (err: any) {
@@ -6679,25 +6566,49 @@ async function getFleetId(token: string): Promise<string | null> {
     try {
       const statusFilter = (req.query.status as string || 'all').toLowerCase().trim();
       const search = (req.query.search as string || '').toLowerCase().trim();
+      const tenantId = normalizeTenantId(req.query.tenantId || req.query.organizationId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const orgCandidates = getOrgIdCandidates(tenantId);
 
-      // First, attempt to synchronize live positions directly from Fleet Complete
+      // Fetch live positions directly from Fleet Complete (single deduplicated call)
+      let liveFcMap = new Map<string, any>();
+      let fcVehiclesList: any[] = [];
+      let fcWarning: string | undefined;
+      let fcFleetId: string | null = null;
+      let fleetCompleteConnected = false;
+
       try {
         const credentialsSupplier = async () => {
-          const conn = await getActiveConnection();
+          const conn = await getActiveConnection(tenantId, req);
           return {
             username: conn?.client_id,
             password: conn?.client_secret,
             apiUrl: conn?.api_url,
             apiKey: conn?.api_key,
             accessToken: conn?.access_token,
+            fleet_id: conn?.fleet_id,
+            user_id: conn?.user_id,
           };
         };
-        const fcResult = await getVehiclePositions(credentialsSupplier);
+        const fcResult = await getVehiclePositions(credentialsSupplier, 0, tenantId, req);
+        fcFleetId = fcResult.fleetId || null;
         if (fcResult.success && fcResult.vehicles && fcResult.vehicles.length > 0) {
-          syncFleetCompleteTelemetry().catch((e) => console.warn("[Fleet Sync Background Notice]", e));
+          fleetCompleteConnected = true;
+          fcVehiclesList = fcResult.vehicles;
+          for (const fv of fcResult.vehicles) {
+            const vUNum = extractTruckUnitNumber(fv.name) || extractTruckUnitNumber(fv.id);
+            if (fv.id) liveFcMap.set(String(fv.id).toLowerCase(), fv);
+            if (fv.name) liveFcMap.set(String(fv.name).toLowerCase(), fv);
+            if (vUNum) liveFcMap.set(`unit_${vUNum}`, fv);
+          }
+          syncFleetCompleteTelemetry(tenantId, req).catch((e) => console.warn("[Fleet Sync Background Notice]", e));
+        } else {
+          fcVehiclesList = [];
+          fcWarning = fcResult.error || undefined;
         }
-      } catch (e) {
+      } catch (e: any) {
         console.warn("[Telematics Sync Notice]", e);
+        fcVehiclesList = [];
+        fcWarning = e?.message || undefined;
       }
 
       // Retrieve state trucks & deliveries from active Supabase database
@@ -6707,17 +6618,22 @@ async function getFleetId(token: string): Promise<string | null> {
       const supabase = getSupabase(req, true);
       if (supabase) {
         try {
-          const tenantId = normalizeTenantId(req.query.tenantId || 'rona_atlantic');
-          const truckQuery = supabase.from("trucks").select("*").eq("tenantId", tenantId);
-          const deliveryQuery = supabase.from("deliveries").select("*").eq("tenantId", tenantId);
-          const gpsQuery = supabase.from("gps_units_setup").select("*").eq("tenantId", tenantId);
-          
+          const truckQuery = orgCandidates.length > 0
+            ? supabase.from("trucks").select("*").in("tenantId", orgCandidates)
+            : supabase.from("trucks").select("*");
+          const deliveryQuery = orgCandidates.length > 0
+            ? supabase.from("deliveries").select("*").in("tenantId", orgCandidates)
+            : supabase.from("deliveries").select("*");
+          const gpsQuery = orgCandidates.length > 0
+            ? supabase.from("gps_units_setup").select("*").in("tenantId", orgCandidates)
+            : supabase.from("gps_units_setup").select("*");
+
           const [ {data: dbTrucks}, {data: dbDeliveries}, gpsRes ] = await Promise.all([
             truckQuery,
             deliveryQuery,
             Promise.resolve(gpsQuery).catch(() => ({ data: [] }))
           ]);
-          
+
           if (dbTrucks && Array.isArray(dbTrucks)) {
             const gpsUnitsList = gpsRes?.data || [];
             const gpsUnitMap = new Map<string, any>();
@@ -6749,51 +6665,35 @@ async function getFleetId(token: string): Promise<string | null> {
           console.warn("[Telematics DB query notice]", dbErr);
         }
       } else {
-        const tenantId = normalizeTenantId(req.query.tenantId || 'rona_atlantic');
         const inMem = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"];
         if (inMem && Array.isArray(inMem.trucks)) {
           activeTrucks = deduplicateServerTrucks(inMem.trucks);
           activeDeliveries = inMem.deliveries || [];
         }
       }
-      
-      // Merge any newly fetched Fleet Complete vehicles that may not be in in-memory state
-      let liveFcMap = new Map<string, any>();
-      let fcVehiclesList: any[] = [];
-      try {
-        const credentialsSupplier = async () => {
-          const conn = await getActiveConnection();
-          return {
-            username: conn?.client_id,
-            password: conn?.client_secret,
-            apiUrl: conn?.api_url,
-            apiKey: conn?.api_key,
-            accessToken: conn?.access_token,
-          };
-        };
-        const fcResult = await getVehiclePositions(credentialsSupplier);
-        if (fcResult.success && fcResult.vehicles && fcResult.vehicles.length > 0) {
-          fcVehiclesList = fcResult.vehicles;
-          for (const fv of fcResult.vehicles) {
-            const vUNum = extractTruckUnitNumber(fv.name) || extractTruckUnitNumber(fv.id);
-            if (fv.id) liveFcMap.set(String(fv.id).toLowerCase(), fv);
-            if (fv.name) liveFcMap.set(String(fv.name).toLowerCase(), fv);
-            if (vUNum) liveFcMap.set(`unit_${vUNum}`, fv);
-          }
-        } else {
-          fcVehiclesList = [];
-        }
-      } catch (e) {
-        console.warn("[Telematics Merge Notice]", e);
-        fcVehiclesList = [];
-      }
 
       if (activeTrucks.length === 0) {
-        const tenantId = normalizeTenantId(req.query.tenantId || 'rona_atlantic');
         const inMem = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"];
         if (inMem && Array.isArray(inMem.trucks) && inMem.trucks.length > 0) {
           activeTrucks = deduplicateServerTrucks(inMem.trucks);
         }
+      }
+
+      // If Supabase returned no trucks for this tenant, surface live Fleet Complete vehicles directly
+      if (activeTrucks.length === 0 && fcVehiclesList.length > 0) {
+        activeTrucks = fcVehiclesList.map((fv: any) => ({
+          id: fv.id,
+          name: fv.name,
+          vin: fv.vin,
+          licensePlate: fv.licensePlate,
+          model: fv.model ? `${fv.make || ''} ${fv.model}`.trim() : 'Commercial Vehicle',
+          lat: fv.lat,
+          lng: fv.lng,
+          speed: fv.speed,
+          heading: fv.heading,
+          ignitionStatus: fv.ignitionStatus,
+          driver: fv.driver || 'Unassigned',
+        }));
       }
 
       // Map to strict telematics vehicle payload schema
@@ -6963,7 +6863,10 @@ async function getFleetId(token: string): Promise<string | null> {
         success: true,
         count: filteredVehicles.length,
         timestamp: new Date().toISOString(),
-        source: 'live_telematics',
+        source: fleetCompleteConnected ? 'fleet_complete' : 'database_fallback',
+        fleetCompleteConnected,
+        fleetId: fcFleetId,
+        warning: !fleetCompleteConnected ? fcWarning : undefined,
         summary: {
           totalVehicles: vehicles.length,
           movingCount,
@@ -6983,16 +6886,23 @@ async function getFleetId(token: string): Promise<string | null> {
   app.get("/api/v1/telematics/vehicles/:id", async (req, res) => {
     try {
       const targetId = String(req.params.id).toLowerCase();
+      const tenantId = normalizeTenantId(req.query.tenantId || req.query.organizationId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const orgCandidates = getOrgIdCandidates(tenantId);
       let activeTrucks: any[] = [];
       let activeDeliveries: any[] = [];
 
       const supabase = getSupabase(req, true);
       if (supabase) {
         try {
-          const tenantId = normalizeTenantId(req.query.tenantId || 'rona_atlantic');
-          const truckQuery = supabase.from("trucks").select("*").eq("tenantId", tenantId);
-          const deliveryQuery = supabase.from("deliveries").select("*").eq("tenantId", tenantId);
-          const gpsQuery = supabase.from("gps_units_setup").select("*").eq("tenantId", tenantId);
+          const truckQuery = orgCandidates.length > 0
+            ? supabase.from("trucks").select("*").in("tenantId", orgCandidates)
+            : supabase.from("trucks").select("*");
+          const deliveryQuery = orgCandidates.length > 0
+            ? supabase.from("deliveries").select("*").in("tenantId", orgCandidates)
+            : supabase.from("deliveries").select("*");
+          const gpsQuery = orgCandidates.length > 0
+            ? supabase.from("gps_units_setup").select("*").in("tenantId", orgCandidates)
+            : supabase.from("gps_units_setup").select("*");
           
           const [ {data: dbTrucks}, {data: dbDeliveries}, gpsRes ] = await Promise.all([
             truckQuery,
@@ -7031,7 +6941,6 @@ async function getFleetId(token: string): Promise<string | null> {
           console.warn("[Telematics DB query notice]", dbErr);
         }
       } else {
-        const tenantId = normalizeTenantId(req.query.tenantId || 'rona_atlantic');
         const inMem = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"];
         if (inMem && Array.isArray(inMem.trucks)) {
           activeTrucks = deduplicateServerTrucks(inMem.trucks);
@@ -7043,16 +6952,18 @@ async function getFleetId(token: string): Promise<string | null> {
       let liveMatch: any = null;
       try {
         const credentialsSupplier = async () => {
-          const conn = await getActiveConnection();
+          const conn = await getActiveConnection(tenantId, req);
           return {
             username: conn?.client_id,
             password: conn?.client_secret,
             apiUrl: conn?.api_url,
             apiKey: conn?.api_key,
             accessToken: conn?.access_token,
+            fleet_id: conn?.fleet_id,
+            user_id: conn?.user_id,
           };
         };
-        const fcResult = await getVehiclePositions(credentialsSupplier);
+        const fcResult = await getVehiclePositions(credentialsSupplier, 0, tenantId, req);
         if (fcResult.success && fcResult.vehicles) {
           const targetUNum = extractTruckUnitNumber(targetId);
           liveMatch = fcResult.vehicles.find((fv: any) => 
@@ -7193,9 +7104,28 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.get("/api/v1/telematics/routes", async (req, res) => {
     try {
-      const primaryTenant = inMemoryTenantStates["t-prospaces-main"] || Object.values(inMemoryTenantStates)[0];
-      const trucks = primaryTenant?.trucks || [];
-      const deliveries = primaryTenant?.deliveries || [];
+      const tenantId = normalizeTenantId(req.query?.tenantId || req.query?.organizationId || req.headers['x-tenant-id'] || 'rona_atlantic');
+      const orgCandidates = getOrgIdCandidates(tenantId);
+      let trucks: any[] = [];
+      let deliveries: any[] = [];
+
+      const supabase = getSupabase(req, true);
+      if (supabase) {
+        try {
+          const [truckRes, delRes] = await Promise.all([
+            orgCandidates.length > 0 ? supabase.from('trucks').select('*').in('tenantId', orgCandidates) : supabase.from('trucks').select('*'),
+            orgCandidates.length > 0 ? supabase.from('deliveries').select('*').in('tenantId', orgCandidates) : supabase.from('deliveries').select('*'),
+          ]);
+          if (Array.isArray(truckRes.data)) trucks = deduplicateServerTrucks(truckRes.data);
+          if (Array.isArray(delRes.data)) deliveries = delRes.data;
+        } catch {}
+      }
+
+      if (trucks.length === 0) {
+        const primaryTenant = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"] || Object.values(inMemoryTenantStates)[0];
+        trucks = primaryTenant?.trucks || [];
+        if (deliveries.length === 0) deliveries = primaryTenant?.deliveries || [];
+      }
 
       const routes = trucks.map((t: any, idx: number) => {
         const truckDeliveries = deliveries.filter((d: any) => d.assignedTruckId === t.id || d.assignedTruck === t.id);
@@ -7203,7 +7133,7 @@ async function getFleetId(token: string): Promise<string | null> {
           routeId: `RT-${String(t.id).replace(/[^0-9]/g, '') || idx + 101}`,
           vehicleId: t.id,
           truckName: t.name || `Unit #${t.id}`,
-          driverName: t.driver || `Driver ${idx + 1}`,
+          driverName: t.driver || `Unassigned`,
           totalStops: truckDeliveries.length,
           status: 'ACTIVE',
           stops: truckDeliveries.map((del: any, sIdx: number) => ({
@@ -7380,33 +7310,48 @@ async function getFleetId(token: string): Promise<string | null> {
 
 let isFleetCompleteSyncRunning = false;
 
-async function syncFleetCompleteTelemetry() {
-  if (isFleetCompleteSyncRunning) return;
-  if (Object.keys(inMemoryTenantStates).length === 0) return;
+async function syncFleetCompleteTelemetry(organizationId?: string | null, req: any = null): Promise<{
+  fleetCompleteConnected: boolean;
+  vehiclesCount: number;
+  error?: string | null;
+}> {
+  if (isFleetCompleteSyncRunning) {
+    return { fleetCompleteConnected: false, vehiclesCount: 0 };
+  }
   isFleetCompleteSyncRunning = true;
   try {
-    const activeConn = await getActiveConnection();
+    const activeConn = await getActiveConnection(organizationId, req);
     if (!activeConn || (!activeConn.client_id && !activeConn.api_key && !activeConn.access_token)) {
-      return;
+      return {
+        fleetCompleteConnected: false,
+        vehiclesCount: 0,
+        error: 'Fleet Complete credentials are not configured in Settings > System Variables.',
+      };
     }
 
     const credentialsSupplier = async () => {
-      const conn = await getActiveConnection();
+      const conn = await getActiveConnection(organizationId, req);
       return {
         username: conn?.client_id,
         password: conn?.client_secret,
         apiUrl: conn?.api_url,
         apiKey: conn?.api_key,
         accessToken: conn?.access_token,
+        fleet_id: conn?.fleet_id,
+        user_id: conn?.user_id,
       };
     };
 
     // 1. Fetch live telemetry from Fleet Complete using active token
-    const fcResult = await getVehiclePositions(credentialsSupplier);
+    const fcResult = await getVehiclePositions(credentialsSupplier, 0, organizationId || null, req);
     const vehicles = fcResult.vehicles || [];
 
     if (vehicles.length === 0) {
-      return;
+      return {
+        fleetCompleteConnected: false,
+        vehiclesCount: 0,
+        error: fcResult.error || null,
+      };
     }
 
     // 2. Update In-Memory live telemetry across all active tenants (No longer writes ephemeral telemetry to Supabase tables)
@@ -7485,16 +7430,21 @@ async function syncFleetCompleteTelemetry() {
         }
       }
     }
-  } catch (err) {
+    return {
+      fleetCompleteConnected: true,
+      vehiclesCount: vehicles.length,
+      error: null,
+    };
+  } catch (err: any) {
     console.warn("[Fleet Complete Sync] Execution notice:", err);
+    return {
+      fleetCompleteConnected: false,
+      vehiclesCount: 0,
+      error: err?.message || 'Fleet Complete sync error',
+    };
   } finally {
     isFleetCompleteSyncRunning = false;
   }
 }
-
-setInterval(() => {
-  void syncFleetCompleteTelemetry();
-}, 30000);
-
 
 }

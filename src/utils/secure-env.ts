@@ -199,6 +199,12 @@ export async function setAppEnvResult(
     }
 
     if (!error) {
+      try {
+        await supabase.from('kv_store_8405be07').upsert({
+          key: `system_env_var:${cleanKey}`,
+          value: row,
+        });
+      } catch {}
       appEnvCache.set(cleanKey, value);
       return { success: true };
     }
@@ -561,6 +567,12 @@ export async function deleteAppEnvResult(key: string): Promise<SecureEnvActionRe
       .from('app_env_vars')
       .delete()
       .eq('key', cleanKey);
+    try {
+      await supabase
+        .from('kv_store_8405be07')
+        .delete()
+        .eq('key', `system_env_var:${cleanKey}`);
+    } catch {}
     if (!error) {
       appEnvCache.delete(cleanKey);
       return { success: true };

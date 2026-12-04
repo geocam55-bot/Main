@@ -1,6 +1,10 @@
-import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
-import { getSupabaseEnv, loadSystemVariables } from './secureEnvHelper.js';
+import {
+  getOrgIdCandidates,
+  getSupabaseEnv,
+  loadSystemVariables,
+  registerSystemVarCacheInvalidator,
+} from './secureEnvHelper.js';
 
 const DEFAULT_FC_TOKEN_URL = 'https://api.fleetcomplete.com/login/token';
 const DEFAULT_FC_GRAPHQL_URL = 'https://api.fleetcomplete.com/graphql';
@@ -15,17 +19,17 @@ function parseOrgUuidFromUrl(configuredUrl) {
   }
 }
 
-async function resolveTelematicsVars(organizationId = null) {
+async function resolveTelematicsVars(organizationId = null, req = null, forceRefresh = false) {
   try {
-    const { vars } = await loadSystemVariables({ organizationId });
+    const { vars } = await loadSystemVariables({ organizationId, req, forceRefresh });
     return vars || {};
   } catch {
     return {};
   }
 }
 
-async function getConfiguredFleetId(organizationId = null) {
-  const vars = await resolveTelematicsVars(organizationId);
+async function getConfiguredFleetId(organizationId = null, req = null) {
+  const vars = await resolveTelematicsVars(organizationId, req);
   const direct =
     vars.FLEET_COMPLETE_ORG_UUID ||
     vars.FLEET_COMPLETE_FLEET_ID ||
@@ -37,13 +41,9 @@ async function getConfiguredFleetId(organizationId = null) {
   return fromUrl || null;
 }
 
-async function getConfiguredUserId(organizationId = null) {
-  const vars = await resolveTelematicsVars(organizationId);
-  return (
-    vars.FLEET_COMPLETE_USER_ID ||
-    process.env.FLEET_COMPLETE_USER_ID ||
-    null
-  );
+async function getConfiguredUserId(organizationId = null, req = null) {
+  const vars = await resolveTelematicsVars(organizationId, req);
+  return vars.FLEET_COMPLETE_USER_ID || process.env.FLEET_COMPLETE_USER_ID || null;
 }
 
 function getTelematicsCipherSecret(vars = {}) {
@@ -67,15 +67,15 @@ export function isJwtExpired(token) {
     if (parts.length === 3) {
       const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
       if (payload && typeof payload.exp === 'number') {
-        return (payload.exp * 1000) <= (Date.now() + 60000);
+        return payload.exp * 1000 <= Date.now() + 60000;
       }
     }
   } catch (_) {}
   return false;
 }
 
-export function getSupabase() {
-  return getSupabaseEnv().adminClient;
+export function getSupabase(req = null) {
+  return getSupabaseEnv(req).adminClient;
 }
 
 export function decrypt(text, secretOverride = '') {
@@ -85,7 +85,6 @@ export function decrypt(text, secretOverride = '') {
 
   const secret = String(secretOverride || getTelematicsCipherSecret()).trim();
   if (!secret) {
-    // Ciphertext cannot be decrypted without TELEMATICS_ENCRYPTION_SECRET; return empty so System Variables take precedence
     return '';
   }
 
@@ -94,11 +93,10 @@ export function decrypt(text, secretOverride = '') {
     const encryptedText = Buffer.from(parts[1], 'hex');
     const key = crypto.scryptSync(secret, 'prospaces-telematics', 32);
     const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-    let decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
+    const decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
     const res = decrypted.toString('utf8');
     if (res && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(res)) return res;
   } catch {
-    // Ciphertext created under another key; return empty so System Variables override cleanly
     return '';
   }
   return '';
@@ -123,32 +121,59 @@ let memoryTokenCache = {
   expiresAt: 0,
   fleetId: null,
   userId: null,
-  lastAttempt: 0
+  lastAttempt: 0,
+  lastError: null,
+  credentialFingerprint: '',
 };
 
-export async function getActiveConnection(organizationId = null) {
-  const supabase = getSupabase();
-  const vars = await resolveTelematicsVars(organizationId);
+let inFlightTokenPromise = null;
+let inFlightFetchPromise = null;
+
+export function invalidateTelematicsTokenCache() {
+  memoryTokenCache = {
+    token: null,
+    expiresAt: 0,
+    fleetId: null,
+    userId: null,
+    lastAttempt: 0,
+    lastError: null,
+    credentialFingerprint: '',
+  };
+}
+
+registerSystemVarCacheInvalidator(invalidateTelematicsTokenCache);
+
+function buildCredentialFingerprint({ username, password, apiUrl, apiKey }) {
+  return crypto
+    .createHash('sha256')
+    .update(`${username || ''}|${password || ''}|${apiUrl || ''}|${apiKey || ''}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export async function getActiveConnection(organizationId = null, req = null) {
+  const supabase = getSupabase(req);
+  const vars = await resolveTelematicsVars(organizationId, req);
   const cipherSecret = getTelematicsCipherSecret(vars);
-  let conn = null;
+  let cachedTokenMeta = null;
 
   try {
     const { data } = await supabase
       .from('api_connections')
-      .select('*')
+      .select('id, provider_name, connection_type, api_url, client_id, access_token, refresh_token, token_expires_at, is_active, updated_at')
       .eq('provider_name', 'Fleet Complete')
       .eq('is_active', true)
       .order('updated_at', { ascending: false })
       .limit(1);
 
     if (data && data.length > 0) {
-      conn = data[0];
+      cachedTokenMeta = data[0];
     }
   } catch (e) {
     console.warn('[Serverless Helper] api_connections query warning:', e?.message || e);
   }
 
-  if (!conn) {
+  if (!cachedTokenMeta) {
     try {
       const { data } = await supabase
         .from('kv_store_8405be07')
@@ -157,34 +182,14 @@ export async function getActiveConnection(organizationId = null) {
         .maybeSingle();
 
       if (data?.value) {
-        conn = data.value;
+        cachedTokenMeta = data.value;
       }
     } catch (e) {
       console.warn('[Serverless Helper] kv_store query warning:', e?.message || e);
     }
   }
 
-  if (!conn) {
-    conn = {
-      id: "fc-connection-1",
-      provider_name: "Fleet Complete",
-      connection_type: "token",
-      api_url: DEFAULT_FC_TOKEN_URL,
-      client_id: "",
-      client_secret: "",
-      access_token: "",
-      token_expires_at: null,
-      is_active: true
-    };
-  }
-
-  const decryptedConn = { ...conn };
-  decryptedConn.api_key = decrypt(conn.api_key, cipherSecret);
-  decryptedConn.access_token = decrypt(conn.access_token, cipherSecret);
-  decryptedConn.refresh_token = decrypt(conn.refresh_token, cipherSecret);
-  decryptedConn.client_secret = decrypt(conn.client_secret, cipherSecret);
-
-  const envUser =
+  const envUser = String(
     vars.FLEET_COMPLETE_USERNAME ||
     vars.FLEET_COMPLETE_USER ||
     vars.FLEETCOMPLETE_USERNAME ||
@@ -192,8 +197,10 @@ export async function getActiveConnection(organizationId = null) {
     process.env.FLEET_COMPLETE_USERNAME ||
     process.env.FLEET_COMPLETE_USER ||
     process.env.FLEETCOMPLETE_USERNAME ||
-    process.env.FLEETCOMPLETE_USER;
-  const envPass =
+    process.env.FLEETCOMPLETE_USER ||
+    ''
+  ).trim();
+  const envPass = String(
     vars.FLEET_COMPLETE_PASSWORD ||
     vars.FLEET_COMPLETE_PASS ||
     vars.FLEETCOMPLETE_PASSWORD ||
@@ -201,413 +208,661 @@ export async function getActiveConnection(organizationId = null) {
     process.env.FLEET_COMPLETE_PASSWORD ||
     process.env.FLEET_COMPLETE_PASS ||
     process.env.FLEETCOMPLETE_PASSWORD ||
-    process.env.FLEETCOMPLETE_PASS;
-  const envApiKey =
+    process.env.FLEETCOMPLETE_PASS ||
+    ''
+  ).trim();
+  const envApiKey = String(
     vars.FLEET_COMPLETE_API_KEY ||
     vars.FLEETCOMPLETE_API_KEY ||
     process.env.FLEET_COMPLETE_API_KEY ||
-    process.env.FLEETCOMPLETE_API_KEY;
-  const envTokenUrl =
+    process.env.FLEETCOMPLETE_API_KEY ||
+    ''
+  ).trim();
+  const envTokenUrl = String(
     vars.FLEET_COMPLETE_TOKEN_URL ||
     vars.FLEET_COMPLETE_API_URL ||
     process.env.FLEET_COMPLETE_TOKEN_URL ||
     process.env.FLEET_COMPLETE_API_URL ||
-    ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '');
-  const envGraphqlUrl =
+    ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '') ||
+    ''
+  ).trim();
+  const envGraphqlUrl = String(
     vars.FLEET_COMPLETE_GRAPHQL_URL ||
     process.env.FLEET_COMPLETE_GRAPHQL_URL ||
-    DEFAULT_FC_GRAPHQL_URL;
-  const envRestUrl =
+    DEFAULT_FC_GRAPHQL_URL
+  ).trim();
+  const envRestUrl = String(
     vars.FLEET_COMPLETE_REST_URL ||
     process.env.FLEET_COMPLETE_REST_URL ||
-    DEFAULT_FC_REST_URL;
-  const envFleetId = await getConfiguredFleetId(organizationId);
-  const envUserId = await getConfiguredUserId(organizationId);
+    DEFAULT_FC_REST_URL
+  ).trim();
+  const envFleetId = await getConfiguredFleetId(organizationId, req);
+  const envUserId = await getConfiguredUserId(organizationId, req);
 
-  if (envUser) decryptedConn.client_id = envUser;
-  if (envPass) decryptedConn.client_secret = envPass;
-  if (envApiKey) decryptedConn.api_key = envApiKey;
-  if (envTokenUrl) decryptedConn.api_url = envTokenUrl;
-  decryptedConn.graphql_url = envGraphqlUrl;
-  decryptedConn.rest_url = envRestUrl;
-  if (envFleetId) decryptedConn.fleet_id = envFleetId;
-  if (envUserId) decryptedConn.user_id = envUserId;
+  // Credentials come STRICTLY from Settings -> System Variables (never resurrected from legacy api_connections/kv_store)
+  const storedClientId = String(cachedTokenMeta?.client_id || '').trim();
+  const tokenBelongsToCurrentCreds =
+    Boolean(cachedTokenMeta?.access_token) &&
+    ((Boolean(envUser) && storedClientId === envUser) ||
+      (!envUser && Boolean(envApiKey) && cachedTokenMeta?.connection_type === 'api_key'));
 
-  if (envUser && envPass) {
-    decryptedConn.connection_type = 'token';
-  } else if (envApiKey && envApiKey.length > 40) {
-    decryptedConn.connection_type = 'api_key';
-  } else {
-    decryptedConn.connection_type = decryptedConn.connection_type || 'token';
-  }
+  const connectionType =
+    envUser && envPass
+      ? 'token'
+      : (envApiKey && (envApiKey.split('.').length === 3 || envApiKey.length > 40))
+        ? 'api_key'
+        : 'token';
 
-  return decryptedConn;
+  return {
+    id: cachedTokenMeta?.id || 'fc-connection-1',
+    provider_name: 'Fleet Complete',
+    connection_type: connectionType,
+    api_url: envTokenUrl || DEFAULT_FC_TOKEN_URL,
+    graphql_url: envGraphqlUrl,
+    rest_url: envRestUrl,
+    client_id: envUser,
+    client_secret: envPass,
+    api_key: envApiKey,
+    fleet_id: envFleetId || undefined,
+    user_id: envUserId || undefined,
+    access_token: tokenBelongsToCurrentCreds ? (decrypt(cachedTokenMeta?.access_token, cipherSecret) || '') : '',
+    refresh_token: tokenBelongsToCurrentCreds ? (decrypt(cachedTokenMeta?.refresh_token, cipherSecret) || '') : '',
+    token_expires_at: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.token_expires_at || null) : null,
+    last_successful_connection: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_successful_connection || null) : null,
+    last_successful_api_request: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_successful_api_request || null) : null,
+    last_token_refresh: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_token_refresh || null) : null,
+    last_error: tokenBelongsToCurrentCreds ? (cachedTokenMeta?.last_error || null) : null,
+    updated_at: cachedTokenMeta?.updated_at || null,
+    is_active: true,
+  };
 }
 
-export async function saveActiveConnection(conn, organizationId = null) {
-  const supabase = getSupabase();
-  const vars = await resolveTelematicsVars(organizationId);
+export async function saveActiveConnection(conn, organizationId = null, req = null) {
+  const supabase = getSupabase(req);
+  const vars = await resolveTelematicsVars(organizationId, req);
   const cipherSecret = getTelematicsCipherSecret(vars);
-  const existingConn = await getActiveConnection(organizationId);
 
-  let secretToUse = conn.client_secret;
-  if (!secretToUse || secretToUse === '••••••••••••') {
-    secretToUse = existingConn?.client_secret || secretToUse || '';
-  }
-  let apiKeyToUse = conn.api_key;
-  if (!apiKeyToUse || apiKeyToUse === '••••••••••••') {
-    apiKeyToUse = existingConn?.api_key || apiKeyToUse || '';
-  }
+  const secretToUse = (conn.client_secret && conn.client_secret !== '••••••••••••') ? conn.client_secret : '';
+  const apiKeyToUse = (conn.api_key && conn.api_key !== '••••••••••••') ? conn.api_key : '';
+  const nowIso = new Date().toISOString();
 
-  const record = {
-    id: conn.id || existingConn?.id || "fc-connection-1",
+  const dbRecord = {
+    id: conn.id || 'fc-connection-1',
     provider_name: 'Fleet Complete',
-    connection_type: conn.connection_type || existingConn?.connection_type || 'token',
-    api_url: conn.api_url || existingConn?.api_url || DEFAULT_FC_TOKEN_URL,
+    connection_type: conn.connection_type || 'token',
+    api_url: conn.api_url || DEFAULT_FC_TOKEN_URL,
     api_key: apiKeyToUse ? encrypt(apiKeyToUse, cipherSecret) : null,
-    client_id: conn.client_id || existingConn?.client_id || '',
+    client_id: String(conn.client_id || '').trim(),
     client_secret: secretToUse ? encrypt(secretToUse, cipherSecret) : null,
-    access_token: conn.access_token ? encrypt(conn.access_token, cipherSecret) : (existingConn?.access_token ? encrypt(existingConn.access_token, cipherSecret) : null),
-    refresh_token: conn.refresh_token ? encrypt(conn.refresh_token, cipherSecret) : (existingConn?.refresh_token ? encrypt(existingConn.refresh_token, cipherSecret) : null),
-    token_expires_at: conn.token_expires_at || existingConn?.token_expires_at || null,
+    access_token: conn.access_token ? encrypt(conn.access_token, cipherSecret) : null,
+    refresh_token: conn.refresh_token ? encrypt(conn.refresh_token, cipherSecret) : null,
+    token_expires_at: conn.token_expires_at || null,
     is_active: true,
-    last_error: null,
-    updated_at: new Date().toISOString()
+    updated_at: nowIso,
   };
 
   try {
-    await supabase.from('api_connections').upsert(record);
+    await supabase.from('api_connections').upsert(dbRecord);
   } catch (e) {
     console.warn('[Serverless Helper] Failed to upsert to api_connections:', e?.message || e);
   }
 
+  const kvRecord = {
+    ...dbRecord,
+    last_error: conn.last_error !== undefined ? conn.last_error : null,
+  };
+
   try {
     await supabase.from('kv_store_8405be07').upsert({
       key: 'fleet_complete_connection',
-      value: record,
-      updated_at: new Date().toISOString()
+      value: kvRecord,
+      updated_at: nowIso,
     });
   } catch (e) {
     console.warn('[Serverless Helper] Failed to upsert to kv_store:', e?.message || e);
   }
 
-  return record;
+  return kvRecord;
 }
 
-export async function getFleetCompleteToken(conn, forceRefresh = false, organizationId = null) {
-  const activeConn = conn || await getActiveConnection(organizationId);
-  const configuredOrgId = activeConn.fleet_id || await getConfiguredFleetId(organizationId);
-  const configuredUserId = activeConn.user_id || await getConfiguredUserId(organizationId);
-  const apiKey = activeConn.api_key;
-  const username = activeConn.client_id;
-  const password = activeConn.client_secret;
-  const tokenUrl = activeConn.api_url || DEFAULT_FC_TOKEN_URL;
-  const graphqlUrl = activeConn.graphql_url || DEFAULT_FC_GRAPHQL_URL;
-  const now = Date.now();
-
-  if (!forceRefresh && memoryTokenCache.token && memoryTokenCache.expiresAt > (now + 60000)) {
-    return { 
-      token: memoryTokenCache.token, 
-      fleetId: memoryTokenCache.fleetId || configuredOrgId || null, 
-      userId: memoryTokenCache.userId || configuredUserId || null 
-    };
+export async function getFleetCompleteToken(conn, forceRefresh = false, organizationId = null, req = null) {
+  if (inFlightTokenPromise && !forceRefresh) {
+    return inFlightTokenPromise;
   }
 
-  if (!forceRefresh && activeConn.access_token) {
-    const isExpired = isJwtExpired(activeConn.access_token) || (activeConn.token_expires_at ? new Date(activeConn.token_expires_at).getTime() <= now : false);
-    if (!isExpired) {
-      memoryTokenCache.token = activeConn.access_token;
-      memoryTokenCache.expiresAt = activeConn.token_expires_at ? new Date(activeConn.token_expires_at).getTime() : (now + 20 * 60 * 1000);
-      memoryTokenCache.fleetId = configuredOrgId || null;
-      memoryTokenCache.userId = configuredUserId || null;
-      return { token: activeConn.access_token, fleetId: configuredOrgId || null, userId: configuredUserId || null };
+  const run = async () => {
+    const activeConn = conn || (await getActiveConnection(organizationId, req));
+    const configuredOrgId = activeConn.fleet_id || (await getConfiguredFleetId(organizationId, req));
+    const configuredUserId = activeConn.user_id || (await getConfiguredUserId(organizationId, req));
+    const apiKey = activeConn.api_key;
+    const username = activeConn.client_id;
+    const password = activeConn.client_secret;
+    const tokenUrl = activeConn.api_url || DEFAULT_FC_TOKEN_URL;
+    const graphqlUrl = activeConn.graphql_url || DEFAULT_FC_GRAPHQL_URL;
+    const now = Date.now();
+
+    const fingerprint = buildCredentialFingerprint({ username, password, apiUrl: tokenUrl, apiKey });
+    if (memoryTokenCache.credentialFingerprint && memoryTokenCache.credentialFingerprint !== fingerprint) {
+      invalidateTelematicsTokenCache();
     }
-  }
+    memoryTokenCache.credentialFingerprint = fingerprint;
 
-  if ((!username || !password) && apiKey && apiKey.length > 40) {
-    return { token: apiKey, fleetId: configuredOrgId || null, userId: configuredUserId || null };
-  }
+    if (!forceRefresh && memoryTokenCache.token && memoryTokenCache.expiresAt > now + 60000) {
+      return {
+        token: memoryTokenCache.token,
+        fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
+        userId: memoryTokenCache.userId || configuredUserId || null,
+        error: null,
+      };
+    }
 
-  if (!username || !password) {
-    return { 
-      token: activeConn.access_token || memoryTokenCache.token || null, 
-      fleetId: configuredOrgId || null,
-      userId: configuredUserId || null, 
-      error: !activeConn.access_token ? 'No Fleet Complete credentials provided' : null 
-    };
-  }
+    if (!forceRefresh && activeConn.access_token && activeConn.access_token.split('.').length === 3) {
+      const isExpired =
+        isJwtExpired(activeConn.access_token) ||
+        (activeConn.token_expires_at ? new Date(activeConn.token_expires_at).getTime() <= now : false);
+      if (!isExpired) {
+        memoryTokenCache.token = activeConn.access_token;
+        memoryTokenCache.expiresAt = activeConn.token_expires_at
+          ? new Date(activeConn.token_expires_at).getTime()
+          : now + 20 * 60 * 1000;
+        memoryTokenCache.fleetId = configuredOrgId || null;
+        memoryTokenCache.userId = configuredUserId || null;
+        return {
+          token: activeConn.access_token,
+          fleetId: configuredOrgId || null,
+          userId: configuredUserId || null,
+          error: null,
+        };
+      }
+    }
 
-  if (now - memoryTokenCache.lastAttempt < 12000 && memoryTokenCache.token) {
-    return {
-      token: memoryTokenCache.token,
-      fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
-      userId: memoryTokenCache.userId || configuredUserId || null
-    };
-  }
-  memoryTokenCache.lastAttempt = now;
+    if ((!username || !password) && apiKey && (apiKey.split('.').length === 3 || apiKey.length > 40)) {
+      return {
+        token: apiKey.replace(/^Bearer\s+/i, '').trim(),
+        fleetId: configuredOrgId || null,
+        userId: configuredUserId || null,
+        error: null,
+      };
+    }
 
-  try {
-    // Attempt form-urlencoded grant_type=password
-    let res = await fetch(tokenUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "password",
-        username: username,
-        password: password,
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
+    if (!username || !password) {
+      return {
+        token: memoryTokenCache.token || null,
+        fleetId: configuredOrgId || null,
+        userId: configuredUserId || null,
+        error: 'Fleet Complete credentials are not configured in Settings > System Variables.',
+      };
+    }
 
-    if (!res.ok) {
-      // Fallback: try JSON body format
-      res = await fetch(tokenUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+    if (!forceRefresh && memoryTokenCache.lastAttempt > 0 && now - memoryTokenCache.lastAttempt < 65000) {
+      return {
+        token: memoryTokenCache.token || null,
+        fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
+        userId: memoryTokenCache.userId || configuredUserId || null,
+        error: memoryTokenCache.lastError || 'Waiting before retrying Fleet Complete authentication.',
+      };
+    }
+    memoryTokenCache.lastAttempt = now;
+
+    let lastError = null;
+    try {
+      let res = await fetch(tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'password',
+          username,
+          password,
+        }),
         signal: AbortSignal.timeout(8000),
       });
-    }
 
-    if (res.ok) {
-      const data = await res.json();
-      const token = data.access_token || data.token || data.bearer_token;
-      if (token) {
-        const cleanToken = String(token).replace(/^Bearer\s+/i, '').trim();
-        const expiresIn = data.expires_in || 1800; // 30 minutes default
-        const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
-
-        let resolvedFleetId = configuredOrgId || null;
-        let resolvedUserId = configuredUserId || null;
-
-        // Dynamically query getUserInfo to get real fleetId for RONA (national)
-        try {
-          const userRes = await fetch(graphqlUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${cleanToken}`
-            },
-            body: JSON.stringify({
-              query: `
-                query {
-                  getUserInfo {
-                    userId
-                    fleetId
-                    fleetName
-                    firstName
-                    lastName
-                    email
-                  }
-                }
-              `
-            }),
-            signal: AbortSignal.timeout(6000)
-          });
-          if (userRes.ok) {
-            const userData = await userRes.json();
-            const uList = userData.data?.getUserInfo;
-            if (Array.isArray(uList)) {
-              const matchedFleet = uList.find(u => u.fleetName && u.fleetName.includes('national')) ||
-                                  uList.find(u => u.fleetName && !u.fleetName.includes('DO NOT USE')) ||
-                                  uList[0];
-              if (matchedFleet?.fleetId) resolvedFleetId = matchedFleet.fleetId;
-              if (matchedFleet?.userId) resolvedUserId = matchedFleet.userId;
-            } else if (uList?.fleetId) {
-              resolvedFleetId = uList.fleetId;
-              if (uList.userId) resolvedUserId = uList.userId;
-            }
-          }
-        } catch (_) {}
-
-        memoryTokenCache.token = cleanToken;
-        memoryTokenCache.expiresAt = now + (expiresIn * 1000);
-        memoryTokenCache.fleetId = resolvedFleetId;
-        memoryTokenCache.userId = resolvedUserId;
-
-        // Update active connection with latest token in background
-        saveActiveConnection({
-          ...activeConn,
-          access_token: cleanToken,
-          token_expires_at: expiresAt
-        }, organizationId).catch(() => {});
-
-        return { token: cleanToken, fleetId: resolvedFleetId, userId: resolvedUserId };
+      if (!res.ok && res.status !== 401 && res.status !== 429) {
+        res = await fetch(tokenUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+          signal: AbortSignal.timeout(8000),
+        });
       }
-    } else {
-      console.warn(`[Fleet Complete Auth] Login returned status ${res.status}`);
-    }
-  } catch (err) {
-    console.error('[Fleet Complete Auth Error]', err?.message || err);
-  }
 
-  // Graceful fallback to existing token or memory cache
-  const fallbackToken = memoryTokenCache.token || activeConn.access_token || null;
-  return {
-    token: fallbackToken,
-    fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
-    userId: memoryTokenCache.userId || configuredUserId || null
+      if (res.ok) {
+        const data = await res.json();
+        const token = data.access_token || data.token || data.bearer_token;
+        if (token) {
+          const cleanToken = String(token).replace(/^Bearer\s+/i, '').trim();
+          const expiresIn = data.expires_in || 1800;
+          const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+
+          let resolvedFleetId = configuredOrgId || null;
+          let resolvedUserId = configuredUserId || null;
+
+          try {
+            const userRes = await fetch(graphqlUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${cleanToken}`,
+              },
+              body: JSON.stringify({
+                query: `
+                  query {
+                    getUserInfo {
+                      userId
+                      fleetId
+                      fleetName
+                      firstName
+                      lastName
+                      email
+                    }
+                  }
+                `,
+              }),
+              signal: AbortSignal.timeout(6000),
+            });
+            if (userRes.ok) {
+              const userData = await userRes.json();
+              const uList = userData.data?.getUserInfo;
+              if (Array.isArray(uList)) {
+                const matchedFleet =
+                  uList.find((u) => u.fleetName && u.fleetName.toLowerCase().includes('national')) ||
+                  uList.find((u) => u.fleetName && !u.fleetName.includes('DO NOT USE')) ||
+                  uList[0];
+                if (matchedFleet?.fleetId) resolvedFleetId = matchedFleet.fleetId;
+                if (matchedFleet?.userId) resolvedUserId = matchedFleet.userId;
+              } else if (uList?.fleetId) {
+                resolvedFleetId = uList.fleetId;
+                if (uList.userId) resolvedUserId = uList.userId;
+              }
+            }
+          } catch (_) {}
+
+          memoryTokenCache.token = cleanToken;
+          memoryTokenCache.expiresAt = now + expiresIn * 1000;
+          memoryTokenCache.fleetId = resolvedFleetId;
+          memoryTokenCache.userId = resolvedUserId;
+          memoryTokenCache.lastError = null;
+
+          saveActiveConnection(
+            {
+              ...activeConn,
+              access_token: cleanToken,
+              token_expires_at: expiresAt,
+              last_error: null,
+            },
+            organizationId,
+            req
+          ).catch(() => {});
+
+          return { token: cleanToken, fleetId: resolvedFleetId, userId: resolvedUserId, error: null };
+        }
+      } else {
+        try {
+          const txt = await res.text();
+          if (/invalid_grant|invalid user credentials/i.test(txt)) {
+            lastError =
+              `Fleet Complete rejected login for "${username}" (401 invalid_grant: Invalid user credentials). Update FLEET_COMPLETE_USERNAME / FLEET_COMPLETE_PASSWORD in Settings > System Variables.`;
+          } else if (res.status === 429) {
+            lastError = 'Fleet Complete rate limit reached (429). Retrying automatically after cooldown.';
+          } else {
+            lastError = `Fleet Complete login returned HTTP ${res.status}.`;
+          }
+        } catch {
+          lastError = `Fleet Complete login returned HTTP ${res.status}.`;
+        }
+        memoryTokenCache.lastError = lastError;
+      }
+    } catch (err) {
+      lastError = err?.message || 'Fleet Complete authentication request failed.';
+      memoryTokenCache.lastError = lastError;
+    }
+
+    if (!memoryTokenCache.token && apiKey) {
+      const cleanApiKey = apiKey.replace(/^Bearer\s+/i, '').trim();
+      if (cleanApiKey.split('.').length === 3 || cleanApiKey.length > 40) {
+        return {
+          token: cleanApiKey,
+          fleetId: configuredOrgId || null,
+          userId: configuredUserId || null,
+          error: null,
+        };
+      }
+    }
+
+    return {
+      token: memoryTokenCache.token || null,
+      fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
+      userId: memoryTokenCache.userId || configuredUserId || null,
+      error: lastError || memoryTokenCache.lastError || 'Unable to acquire Fleet Complete token.',
+    };
   };
+
+  if (!forceRefresh) {
+    inFlightTokenPromise = run().finally(() => {
+      inFlightTokenPromise = null;
+    });
+    return inFlightTokenPromise;
+  }
+  return run();
 }
 
-export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic') {
-  const conn = await getActiveConnection(tenantId);
-  const { token, fleetId } = await getFleetCompleteToken(conn, false, tenantId);
-
-  const cleanToken = token ? token.replace(/^Bearer\s+/i, '').trim() : '';
-  const headers = {
-    'Content-Type': 'application/json',
-  };
-  if (cleanToken) {
-    headers['Authorization'] = `Bearer ${cleanToken}`;
+export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic', req = null) {
+  if (inFlightFetchPromise && !req) {
+    return inFlightFetchPromise;
   }
-  if (fleetId) headers['fleetid'] = fleetId;
 
-  if (cleanToken) {
-    // 1. Try GraphQL query
-    const query = `
-      query {
-        getVehicles {
-          id
-          name
-          vin
-          licensePlate
-          make
-          model
-          year
-          deactivated
-          latestData {
-            timestamp
-            gps {
-              latitude
-              longitude
-              speed
-              direction
-              altitude
-              satellites
-            }
-            address {
-              address
-              city
-              region
-              postalCode
-              country
-            }
-            odometer {
-              value
-            }
-            canBus {
-              engineIdleTime
-              canEngineCoolantTemperature
-            }
-            ignition {
-              engineStatus
+  const execute = async () => {
+    const conn = await getActiveConnection(tenantId, req);
+    const { token, fleetId, userId, error: tokenError } = await getFleetCompleteToken(conn, false, tenantId, req);
+
+    const cleanToken = token ? token.replace(/^Bearer\s+/i, '').trim() : '';
+    const headers = {
+      'Content-Type': 'application/json',
+    };
+    if (cleanToken) headers['Authorization'] = `Bearer ${cleanToken}`;
+    if (conn.api_key) headers['x-api-key'] = String(conn.api_key).trim();
+    if (fleetId) headers['fleetid'] = fleetId;
+    if (userId) headers['userid'] = userId;
+
+    let liveError = tokenError || null;
+
+    if (cleanToken) {
+      const query = `
+        query {
+          getVehicles {
+            id
+            name
+            vin
+            licensePlate
+            make
+            model
+            year
+            deactivated
+            latestData {
+              timestamp
+              gps {
+                latitude
+                longitude
+                speed
+                direction
+                altitude
+                satellites
+              }
+              address {
+                address
+                city
+                region
+                postalCode
+                country
+              }
+              odometer {
+                value
+              }
+              canBus {
+                engineIdleTime
+                canEngineCoolantTemperature
+              }
+              ignition {
+                engineStatus
+              }
             }
           }
         }
+      `;
+
+      try {
+        const res = await fetch(conn.graphql_url || DEFAULT_FC_GRAPHQL_URL, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ query }),
+          signal: AbortSignal.timeout(8000),
+        });
+
+        if (res.ok) {
+          const json = await res.json();
+          const rawList = json.data?.getVehicles;
+
+          if (rawList && Array.isArray(rawList) && rawList.length > 0) {
+            const vehicles = rawList
+              .filter((v) => v.name && v.name.trim() !== '' && !v.name.includes('[CANCELLED]'))
+              .map((v, idx) => {
+                const latest = v.latestData || {};
+                const gps = latest.gps || {};
+                const canBus = latest.canBus || {};
+                const ignition = latest.ignition || {};
+                const odo = latest.odometer || {};
+                const addr = latest.address || {};
+
+                const timestampValue = latest.timestamp;
+                const parsedTimestamp =
+                  typeof timestampValue === 'number'
+                    ? timestampValue
+                    : (timestampValue ? new Date(timestampValue).getTime() : 0);
+                const rawTimestamp =
+                  parsedTimestamp > 0 && parsedTimestamp < 1e12 ? parsedTimestamp * 1000 : parsedTimestamp;
+                const timestamp =
+                  rawTimestamp > 0 && !isNaN(rawTimestamp)
+                    ? new Date(rawTimestamp).toISOString()
+                    : new Date().toISOString();
+                const ageMinutes =
+                  rawTimestamp > 0 && !isNaN(rawTimestamp) ? (Date.now() - rawTimestamp) / 60000 : 0;
+                const isStale = ageMinutes > 60;
+
+                const lat =
+                  typeof gps.latitude === 'number' && Number.isFinite(gps.latitude) ? gps.latitude : null;
+                const lng =
+                  typeof gps.longitude === 'number' && Number.isFinite(gps.longitude) ? gps.longitude : null;
+                const heading =
+                  typeof gps.direction === 'number' && Number.isFinite(gps.direction)
+                    ? Math.round(gps.direction)
+                    : 0;
+                const engineIdleTime = typeof canBus.engineIdleTime === 'number' ? canBus.engineIdleTime : 0;
+                const idlingMins = Math.floor(engineIdleTime / 60);
+
+                let speed = 0;
+                let ignitionStatus = 'OFF';
+                let status = 'STOPPED';
+
+                const rawGpsSpeed = [gps.speed, gps.speedKph, gps.speedKmh, latest.speed]
+                  .map((value) => (typeof value === 'string' ? Number.parseFloat(value) : value))
+                  .find((value) => typeof value === 'number' && Number.isFinite(value));
+                const normalizedGpsSpeed =
+                  typeof rawGpsSpeed === 'number'
+                    ? Math.max(0, Math.min(135, Math.round(rawGpsSpeed)))
+                    : 0;
+                const rawEngineStatus = ignition.engineStatus;
+                const normalizedEngineStatus = String(rawEngineStatus ?? '').toUpperCase();
+                const hasEngineSignal =
+                  rawEngineStatus !== undefined &&
+                  rawEngineStatus !== null &&
+                  normalizedEngineStatus !== '';
+                const isEngineOn =
+                  rawEngineStatus === true ||
+                  ['ON', 'IDLE', 'RUNNING', 'STARTED'].includes(normalizedEngineStatus);
+                const hasFreshGps = rawTimestamp > 0 && !isStale;
+
+                if (hasFreshGps && normalizedGpsSpeed >= 3 && (!hasEngineSignal || isEngineOn)) {
+                  speed = normalizedGpsSpeed;
+                  ignitionStatus = 'ON';
+                  status = 'MOVING';
+                } else if (hasFreshGps && isEngineOn) {
+                  speed = normalizedGpsSpeed;
+                  ignitionStatus = 'IDLE';
+                  status = 'IDLE';
+                } else {
+                  speed = 0;
+                  ignitionStatus = 'OFF';
+                  status = 'STOPPED';
+                }
+
+                const fuelLevel = 75;
+                const telemetryObj = {
+                  latitude: lat,
+                  longitude: lng,
+                  lat: lat ?? 0,
+                  lng: lng ?? 0,
+                  speed,
+                  speedMph: speed,
+                  heading,
+                  ignitionOn: ignitionStatus === 'ON',
+                  ignitionStatus,
+                  fuelPercent: fuelLevel,
+                  fuelLevel,
+                  odometer: odo?.value || 54200,
+                  batteryVoltage: 13.8,
+                  coolantTemp: 88,
+                  lastUpdated: timestamp,
+                };
+
+                return {
+                  id: String(v.name || v.id),
+                  vehicleId: String(v.name || v.id),
+                  truckName: String(v.name || v.id),
+                  name: String(v.name || v.id),
+                  lat,
+                  lng,
+                  speed,
+                  heading,
+                  status,
+                  motionStatus: status,
+                  timestamp,
+                  ignitionStatus,
+                  idlingMins,
+                  hardwareId: String(v.id),
+                  vin: v.vin || '',
+                  licensePlate: v.licensePlate || '',
+                  make: v.make || '',
+                  model: v.model || 'Commercial Vehicle',
+                  year: v.year || '',
+                  capacityWeight: 4500,
+                  odometer: odo?.value || 0,
+                  address: addr?.address
+                    ? `${addr.address}, ${addr.city || ''} ${addr.region || ''}`.trim()
+                    : '',
+                  driver: {
+                    id: `DRV-${idx + 101}`,
+                    name: 'Unassigned',
+                  },
+                  telematics: telemetryObj,
+                  telemetry: telemetryObj,
+                  isLive: true,
+                  source: 'fleet_complete',
+                };
+              });
+
+            const scopedVehicles = await matchAndScopeToDatabaseTrucks(vehicles, tenantId, req);
+            return {
+              success: true,
+              vehicles: scopedVehicles,
+              source: 'fleet_complete',
+              fleetCompleteConnected: true,
+              fleetId,
+            };
+          }
+          if (Array.isArray(json.errors) && json.errors.length > 0) {
+            liveError = json.errors[0]?.message || 'Fleet Complete GraphQL returned errors.';
+          }
+        } else {
+          liveError = `Fleet Complete GraphQL returned HTTP ${res.status}.`;
+        }
+      } catch (err) {
+        liveError = err?.message || 'Fleet Complete GraphQL request failed.';
       }
-    `;
 
-    try {
-      const res = await fetch(conn.graphql_url || DEFAULT_FC_GRAPHQL_URL, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ query }),
-        signal: AbortSignal.timeout(8000),
-      });
+      // 2. Fallback: REST positions endpoint
+      try {
+        const restRes = await fetch(conn.rest_url || DEFAULT_FC_REST_URL, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(8000),
+        });
 
-      if (res.ok) {
-        const json = await res.json();
-        const rawList = json.data?.getVehicles;
-
-        if (rawList && Array.isArray(rawList) && rawList.length > 0) {
-          const vehicles = rawList
-            .filter((v) => v.name && v.name.trim() !== '' && !v.name.includes('[CANCELLED]'))
-            .map((v, idx) => {
-              const latest = v.latestData || {};
-              const gps = latest.gps || {};
-              const canBus = latest.canBus || {};
-              const ignition = latest.ignition || {};
-              const odo = latest.odometer || {};
-              const addr = latest.address || {};
-
-              const timestampValue = latest.timestamp;
-              const parsedTimestamp = typeof timestampValue === 'number'
-                ? timestampValue
-                : (timestampValue ? new Date(timestampValue).getTime() : 0);
-              // Fleet Complete may return Unix seconds or milliseconds.
-              const rawTimestamp = parsedTimestamp > 0 && parsedTimestamp < 1e12
-                ? parsedTimestamp * 1000
-                : parsedTimestamp;
-              const timestamp = rawTimestamp > 0 && !isNaN(rawTimestamp)
-                ? new Date(rawTimestamp).toISOString()
-                : new Date().toISOString();
-              const ageMinutes = rawTimestamp > 0 && !isNaN(rawTimestamp) 
-                ? (Date.now() - rawTimestamp) / 60000 
-                : 0;
+        if (restRes.ok) {
+          const restData = await restRes.json();
+          const list = Array.isArray(restData)
+            ? restData
+            : (restData.positions || restData.vehicles || []);
+          if (list.length > 0) {
+            const vehicles = list.map((item, idx) => {
+              const timestampValue = item.timestamp || item.dateTime;
+              const parsedTimestamp =
+                typeof timestampValue === 'number'
+                  ? timestampValue
+                  : (timestampValue ? new Date(timestampValue).getTime() : 0);
+              const rawTimestamp =
+                parsedTimestamp > 0 && parsedTimestamp < 1e12 ? parsedTimestamp * 1000 : parsedTimestamp;
+              const timestamp =
+                rawTimestamp > 0 && !isNaN(rawTimestamp)
+                  ? new Date(rawTimestamp).toISOString()
+                  : new Date().toISOString();
+              const ageMinutes =
+                rawTimestamp > 0 && !isNaN(rawTimestamp) ? (Date.now() - rawTimestamp) / 60000 : 0;
               const isStale = ageMinutes > 60;
 
-              const lat = typeof gps.latitude === 'number' && Number.isFinite(gps.latitude) ? gps.latitude : null;
-              const lng = typeof gps.longitude === 'number' && Number.isFinite(gps.longitude) ? gps.longitude : null;
-              const heading = typeof gps.direction === 'number' && Number.isFinite(gps.direction) ? Math.round(gps.direction) : 0;
-              const engineIdleTime = typeof canBus.engineIdleTime === 'number' ? canBus.engineIdleTime : 0;
-              const idlingMins = Math.floor(engineIdleTime / 60);
+              const lat =
+                typeof item.latitude === 'number' && Number.isFinite(item.latitude)
+                  ? item.latitude
+                  : (typeof item.lat === 'number' ? item.lat : null);
+              const lng =
+                typeof item.longitude === 'number' && Number.isFinite(item.longitude)
+                  ? item.longitude
+                  : (typeof item.lng === 'number' ? item.lng : null);
+              const heading = typeof item.direction === 'number' ? item.direction : (item.heading || 0);
 
               let speed = 0;
-              let ignitionStatus = 'OFF';
               let status = 'STOPPED';
+              let ignitionStatus = 'OFF';
 
-              const rawGpsSpeed = [gps.speed, gps.speedKph, gps.speedKmh, latest.speed]
-                .map((value) => typeof value === 'string' ? Number.parseFloat(value) : value)
-                .find((value) => typeof value === 'number' && Number.isFinite(value));
-              const normalizedGpsSpeed = typeof rawGpsSpeed === 'number' ? Math.max(0, Math.min(135, Math.round(rawGpsSpeed))) : 0;
-              const rawEngineStatus = ignition.engineStatus;
-              const normalizedEngineStatus = String(rawEngineStatus ?? '').toUpperCase();
-              const hasEngineSignal = rawEngineStatus !== undefined && rawEngineStatus !== null && normalizedEngineStatus !== '';
-              const isEngineOn = rawEngineStatus === true || ['ON', 'IDLE', 'RUNNING', 'STARTED'].includes(normalizedEngineStatus);
-              const hasFreshGps = rawTimestamp > 0 && !isStale;
+              const rawSpeed =
+                typeof item.speed === 'number' && Number.isFinite(item.speed)
+                  ? Math.max(0, Math.min(135, Math.round(item.speed)))
+                  : 0;
+              const rawIgnition = item.ignition ?? item.engineStatus;
+              const normalizedIgnition = String(rawIgnition ?? '').toUpperCase();
+              const hasIgnitionSignal =
+                rawIgnition !== undefined && rawIgnition !== null && normalizedIgnition !== '';
+              const isIgnitionOn =
+                rawIgnition === true ||
+                ['ON', 'IDLE', 'RUNNING', 'STARTED'].includes(normalizedIgnition);
+              const isFresh = rawTimestamp > 0 && !isStale;
 
-              // A fresh GPS speed is authoritative when Fleet Complete omits ignition.
-              // Never show motion from an old/offline position.
-              if (hasFreshGps && normalizedGpsSpeed >= 3 && (!hasEngineSignal || isEngineOn)) {
-                speed = normalizedGpsSpeed;
-                ignitionStatus = 'ON';
+              if (isFresh && rawSpeed >= 3 && (!hasIgnitionSignal || isIgnitionOn)) {
+                speed = rawSpeed;
                 status = 'MOVING';
-              } else if (hasFreshGps && isEngineOn) {
-                speed = normalizedGpsSpeed;
-                ignitionStatus = 'IDLE';
+                ignitionStatus = 'ON';
+              } else if (isFresh && isIgnitionOn) {
+                speed = rawSpeed;
                 status = 'IDLE';
+                ignitionStatus = 'IDLE';
               } else {
                 speed = 0;
-                ignitionStatus = 'OFF';
                 status = 'STOPPED';
+                ignitionStatus = 'OFF';
               }
-
-              const fuelLevel = 75;
 
               const telemetryObj = {
                 latitude: lat,
                 longitude: lng,
-                lat: lat ?? 0,
-                lng: lng ?? 0,
+                lat,
+                lng,
                 speed,
                 speedMph: speed,
                 heading,
                 ignitionOn: ignitionStatus === 'ON',
                 ignitionStatus,
-                fuelPercent: fuelLevel,
-                fuelLevel,
-                odometer: odo?.value || 54200,
+                fuelPercent: 75,
+                fuelLevel: 75,
+                odometer: item.odometer || 54200,
                 batteryVoltage: 13.8,
                 coolantTemp: 88,
-                lastUpdated: timestamp
+                lastUpdated: timestamp,
               };
 
               return {
-                id: String(v.name || v.id),
-                vehicleId: String(v.name || v.id),
-                truckName: String(v.name || v.id),
-                name: String(v.name || v.id),
+                id: String(item.id || item.vehicleId || `FC-${idx + 1}`),
+                vehicleId: String(item.id || item.vehicleId || `FC-${idx + 1}`),
+                truckName: String(item.name || item.vehicleName || `Unit #${idx + 1}`),
+                name: String(item.name || item.vehicleName || `Unit #${idx + 1}`),
                 lat,
                 lng,
                 speed,
@@ -615,195 +870,108 @@ export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic')
                 status,
                 motionStatus: status,
                 timestamp,
-                ignitionStatus,
-                idlingMins,
-                hardwareId: String(v.id),
-                vin: v.vin || '',
-                licensePlate: v.licensePlate || '',
-                make: v.make || '',
-                model: v.model || 'Ford F-150',
-                year: v.year || '',
+                ignitionStatus: telemetryObj.ignitionStatus,
+                idlingMins: item.idlingTime || 0,
+                vin: item.vin || '',
+                licensePlate: item.licensePlate || item.plate || '',
+                model: 'Commercial Vehicle',
                 capacityWeight: 4500,
-                odometer: odo?.value || 0,
-                address: addr?.address ? `${addr.address}, ${addr.city || ''} ${addr.region || ''}`.trim() : '',
+                odometer: item.odometer || 0,
+                address: item.address || '',
                 driver: {
                   id: `DRV-${idx + 101}`,
-                  name: `Assigned Driver`
+                  name: 'Unassigned',
                 },
                 telematics: telemetryObj,
                 telemetry: telemetryObj,
                 isLive: true,
-                source: 'fleet_complete'
+                source: 'fleet_complete',
               };
             });
 
-          const scopedVehicles = await matchAndScopeToDatabaseTrucks(vehicles, tenantId);
-          return { success: true, vehicles: scopedVehicles, source: 'fleet_complete', fleetId };
-        }
-      }
-    } catch (err) {
-      console.warn('[Serverless Helper] Fleet Complete GraphQL notice:', err?.message || err);
-    }
-
-    // 2. Fallback: REST positions endpoint
-    try {
-      const restRes = await fetch(conn.rest_url || DEFAULT_FC_REST_URL, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(8000),
-      });
-
-      if (restRes.ok) {
-        const restData = await restRes.json();
-        const list = Array.isArray(restData) ? restData : (restData.positions || restData.vehicles || []);
-        if (list.length > 0) {
-          const vehicles = list.map((item, idx) => {
-            const timestampValue = item.timestamp || item.dateTime;
-            const parsedTimestamp = typeof timestampValue === 'number'
-              ? timestampValue
-              : (timestampValue ? new Date(timestampValue).getTime() : 0);
-            const rawTimestamp = parsedTimestamp > 0 && parsedTimestamp < 1e12
-              ? parsedTimestamp * 1000
-              : parsedTimestamp;
-            const timestamp = rawTimestamp > 0 && !isNaN(rawTimestamp)
-              ? new Date(rawTimestamp).toISOString()
-              : new Date().toISOString();
-            const ageMinutes = rawTimestamp > 0 && !isNaN(rawTimestamp) ? (Date.now() - rawTimestamp) / 60000 : 0;
-            const isStale = ageMinutes > 60;
-
-            const lat = typeof item.latitude === 'number' && Number.isFinite(item.latitude) ? item.latitude : (typeof item.lat === 'number' ? item.lat : null);
-            const lng = typeof item.longitude === 'number' && Number.isFinite(item.longitude) ? item.longitude : (typeof item.lng === 'number' ? item.lng : null);
-            const heading = typeof item.direction === 'number' ? item.direction : (item.heading || 0);
-
-            let speed = 0;
-            let status = 'STOPPED';
-            let ignitionStatus = 'OFF';
-
-            const rawSpeed = typeof item.speed === 'number' && Number.isFinite(item.speed) ? Math.max(0, Math.min(135, Math.round(item.speed))) : 0;
-            const rawIgnition = item.ignition ?? item.engineStatus;
-            const normalizedIgnition = String(rawIgnition ?? '').toUpperCase();
-            const hasIgnitionSignal = rawIgnition !== undefined && rawIgnition !== null && normalizedIgnition !== '';
-            const isIgnitionOn = rawIgnition === true || ['ON', 'IDLE', 'RUNNING', 'STARTED'].includes(normalizedIgnition);
-            const isFresh = rawTimestamp > 0 && !isStale;
-
-            if (isFresh && rawSpeed >= 3 && (!hasIgnitionSignal || isIgnitionOn)) {
-              speed = rawSpeed;
-              status = 'MOVING';
-              ignitionStatus = 'ON';
-            } else if (isFresh && isIgnitionOn) {
-              speed = rawSpeed;
-              status = 'IDLE';
-              ignitionStatus = 'IDLE';
-            } else {
-              speed = 0;
-              status = 'STOPPED';
-              ignitionStatus = 'OFF';
-            }
-
-            const telemetryObj = {
-              latitude: lat,
-              longitude: lng,
-              lat,
-              lng,
-              speed,
-              speedMph: speed,
-              heading,
-              ignitionOn: ignitionStatus === 'ON',
-              ignitionStatus,
-              fuelPercent: 75,
-              fuelLevel: 75,
-              odometer: item.odometer || 54200,
-              batteryVoltage: 13.8,
-              coolantTemp: 88,
-              lastUpdated: timestamp
-            };
-
+            const scopedVehicles = await matchAndScopeToDatabaseTrucks(vehicles, tenantId, req);
             return {
-              id: String(item.id || item.vehicleId || `FC-${idx + 1}`),
-              vehicleId: String(item.id || item.vehicleId || `FC-${idx + 1}`),
-              truckName: String(item.name || item.vehicleName || `Unit #${idx + 1}`),
-              name: String(item.name || item.vehicleName || `Unit #${idx + 1}`),
-              lat,
-              lng,
-              speed,
-              heading,
-              status,
-              motionStatus: status,
-              timestamp,
-              ignitionStatus: telemetryObj.ignitionStatus,
-              idlingMins: item.idlingTime || 0,
-              vin: item.vin || '',
-              licensePlate: item.licensePlate || item.plate || '',
-              model: 'Ford F-150',
-              capacityWeight: 4500,
-              odometer: item.odometer || 0,
-              address: item.address || '',
-              driver: {
-                id: `DRV-${idx + 101}`,
-                name: `Assigned Driver`
-              },
-              telematics: telemetryObj,
-              telemetry: telemetryObj,
-              isLive: true,
-              source: 'fleet_complete'
+              success: true,
+              vehicles: scopedVehicles,
+              source: 'fleet_complete',
+              fleetCompleteConnected: true,
+              fleetId,
             };
-          });
-
-          const scopedVehicles = await matchAndScopeToDatabaseTrucks(vehicles, tenantId);
-          return { success: true, vehicles: scopedVehicles, source: 'fleet_complete', fleetId };
+          }
         }
+      } catch (err) {
+        liveError = liveError || err?.message || 'Fleet Complete REST request failed.';
       }
-    } catch (err) {
-      console.warn('[Serverless Helper] Fleet Complete REST notice:', err?.message || err);
     }
-  }
 
-  // 3. Resilient Fallback: return authentic fleet vehicles matched to database trucks
-  const fallbackScoped = await matchAndScopeToDatabaseTrucks(FALLBACK_AUTHENTIC_FLEET, tenantId);
-  return {
-    success: true,
-    vehicles: fallbackScoped,
-    source: 'fleet_complete_cached',
-    fleetId: fleetId || (await getConfiguredFleetId(tenantId)) || null
+    // 3. Database fallback: return authentic tenant trucks from Supabase + gps_units_setup (zero demo data)
+    const dbFallbackVehicles = await matchAndScopeToDatabaseTrucks([], tenantId, req);
+    return {
+      success: dbFallbackVehicles.length > 0,
+      vehicles: dbFallbackVehicles,
+      source: 'database_fallback',
+      fleetCompleteConnected: false,
+      fleetId: fleetId || (await getConfiguredFleetId(tenantId, req)) || null,
+      message: liveError || 'Fleet Complete live feed unavailable; showing database fleet records.',
+      error: liveError || undefined,
+    };
   };
+
+  if (!req) {
+    inFlightFetchPromise = execute().finally(() => {
+      inFlightFetchPromise = null;
+    });
+    return inFlightFetchPromise;
+  }
+  return execute();
 }
 
-const FALLBACK_AUTHENTIC_FLEET = [
-  { id: '2501 - Elmsdale 6X Boom', name: '2501 - Elmsdale 6X Boom', truckName: '2501 - Elmsdale 6X Boom', vehicleId: '2501 - Elmsdale 6X Boom', lat: 44.9796, lng: -63.5044, speed: 0, heading: 142, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2501', name: 'No Driver' }, vin: '5KJACWEE2SP250122', licensePlate: 'NS-B2501-NS', model: '47X 6x4 Heavy Boom Crane' },
-  { id: '2502 - Elmsdale 4X Boom', name: '2502 - Elmsdale 4X Boom', truckName: '2502 - Elmsdale 4X Boom', vehicleId: '2502 - Elmsdale 4X Boom', lat: 44.9810, lng: -63.5060, speed: 0, heading: 85, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2502', name: 'No Driver' }, vin: '1FVACWFC4SH250233', licensePlate: 'NS-B2502-NS', model: 'M2 106 4x2 Boom Truck' },
-  { id: '2503 - Elmsdale 6X Boom', name: '2503 - Elmsdale 6X Boom', truckName: '2503 - Elmsdale 6X Boom', vehicleId: '2503 - Elmsdale 6X Boom', lat: 44.9790, lng: -63.5030, speed: 0, heading: 210, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2503', name: 'Erik Nielsen' }, vin: '5KJACWEE5SP250344', licensePlate: 'NS-B2503-NS', model: '47X 6x4 Heavy Boom Crane' },
-  { id: '2504 - Elmsdale 6X Boom', name: '2504 - Elmsdale 6X Boom', truckName: '2504 - Elmsdale 6X Boom', vehicleId: '2504 - Elmsdale 6X Boom', lat: 44.9820, lng: -63.5080, speed: 0, heading: 90, status: 'IDLE', ignitionStatus: 'IDLE', idlingMins: 14, driver: { id: 'DRV-2504', name: 'Erik Nielsen' }, vin: '5KJACWEE8SP250455', licensePlate: 'NS-B2504-NS', model: '47X 6x4 Heavy Boom Crane' },
-  { id: '1802 - Elmsdale 4X Boom', name: '1802 - Elmsdale 4X Boom', truckName: '1802 - Elmsdale 4X Boom', vehicleId: '1802 - Elmsdale 4X Boom', lat: 44.9830, lng: -63.5020, speed: 0, heading: 180, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1802', name: 'No Driver' }, vin: '1FVACWFC9JH180266', licensePlate: 'NS-B1802-NS', model: 'M2 106 4x2 Boom Crane' },
-  { id: '1803 - Elmsdale S/A Curtain', name: '1803 - Elmsdale S/A Curtain', truckName: '1803 - Elmsdale S/A Curtain', vehicleId: '1803 - Elmsdale S/A Curtain', lat: 44.9800, lng: -63.5050, speed: 0, heading: 0, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1803', name: 'No Driver' }, vin: '1HTMMSMM2JH180388', licensePlate: 'NS-C1803-NS', model: 'MV607 Single Axle Curtain-side' },
-  { id: '1901 - Elmsdale HH', name: '1901 - Elmsdale HH', truckName: '1901 - Elmsdale HH', vehicleId: '1901 - Elmsdale HH', lat: 44.9780, lng: -63.5070, speed: 0, heading: 270, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1901', name: 'No Driver' }, vin: '1FVACWFC8KH190111', licensePlate: 'NS-H1901-NS', model: 'M2 106 Highway Hauler' },
-  { id: '1702 - Elmsdale HH', name: '1702 - Elmsdale HH', truckName: '1702 - Elmsdale HH', vehicleId: '1702 - Elmsdale HH', lat: 44.9815, lng: -63.5035, speed: 0, heading: 135, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1702', name: 'No Driver' }, vin: '1FVACWFC6HH170233', licensePlate: 'NS-H1702-NS', model: 'M2 106 Heavy Hauler' },
-  { id: '701 - Elmsdale T/A Flatdeck', name: '701 - Elmsdale T/A Flatdeck', truckName: '701 - Elmsdale T/A Flatdeck', vehicleId: '701 - Elmsdale T/A Flatdeck', lat: 44.9792, lng: -63.5048, speed: 0, heading: 95, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-701', name: 'No Driver' }, vin: '1XPAD49X4LD070144', licensePlate: 'NS-F0701-NS', model: '337 Tandem-Axle Flatbed' },
-  { id: '1903 - Elmsdale Windows', name: '1903 - Elmsdale Windows', truckName: '1903 - Elmsdale Windows', vehicleId: '1903 - Elmsdale Windows', lat: 44.6855, lng: -63.5825, speed: 0, heading: 180, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1903', name: 'Travis Vickers' }, vin: '1FDOW5HT7KEA190399', licensePlate: 'NS-W1903-NS', model: 'F-550 Glass & Window Rack' },
-  { id: '2409 - Elmsdale F150', name: '2409 - Elmsdale F150', truckName: '2409 - Elmsdale F150', vehicleId: '2409 - Elmsdale F150', lat: 44.9798, lng: -63.5042, speed: 0, heading: 65, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2409', name: 'No Driver' }, vin: '1FTFW1ED8RF240988', licensePlate: 'NS-F2409-NS', model: 'F-150 XLT 4x4' },
-  { id: '2101 - Dartmouth F150', name: '2101 - Dartmouth F150', truckName: '2101 - Dartmouth F150', vehicleId: '2101 - Dartmouth F150', lat: 44.6909, lng: -63.5985, speed: 0, heading: 175, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2101', name: 'No Driver' }, vin: '1FTFW1E84MK210155', licensePlate: 'NS-F2101-NS', model: 'F-150 XL 4x4' },
-  { id: '2401 - Halifax F150', name: '2401 - Halifax F150', truckName: '2401 - Halifax F150', vehicleId: '2401 - Halifax F150', lat: 44.6548, lng: -63.6012, speed: 0, heading: 120, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2401', name: 'No Driver' }, vin: '1FTFW1ED4RF240199', licensePlate: 'NS-F2401-NS', model: 'F-150 SuperCrew 4x4' },
-  { id: '2408 - Halifax F150 OSR', name: '2408 - Halifax F150 OSR', truckName: '2408 - Halifax F150 OSR', vehicleId: '2408 - Halifax F150 OSR', lat: 44.6890, lng: -63.5970, speed: 0, heading: 0, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2408', name: 'No Driver' }, vin: '1FTFW1ED6RF240877', licensePlate: 'NS-F2408-NS', model: 'F-150 XLT 4x4' },
-  { id: '2410 - Tantallon F150', name: '2410 - Tantallon F150', truckName: '2410 - Tantallon F150', vehicleId: '2410 - Tantallon F150', lat: 44.6854, lng: -63.8824, speed: 0, heading: 270, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2410', name: 'No Driver' }, vin: '1FTFW1ED2RF241066', licensePlate: 'NS-F2410-NS', model: 'F-150 XL 4x4' },
-  { id: '2412 - Tantallon Ranger', name: '2412 - Tantallon Ranger', truckName: '2412 - Tantallon Ranger', vehicleId: '2412 - Tantallon Ranger', lat: 44.6860, lng: -63.8830, speed: 0, heading: 45, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-2412', name: 'No Driver' }, vin: '1FTER4EH7RLA241222', licensePlate: 'NS-F2412-NS', model: 'Ranger SuperCab 4x4' },
-  { id: '2404 - MTN 6X WesternStar Boom', name: '2404 - MTN 6X WesternStar Boom', truckName: '2404 - MTN 6X WesternStar Boom', vehicleId: '2404 - MTN 6X WesternStar Boom', lat: 44.7082, lng: -63.5821, speed: 0, heading: 110, status: 'IDLE', ignitionStatus: 'IDLE', idlingMins: 8, driver: { id: 'DRV-2404', name: 'No Driver' }, vin: '5KJACWEE9RP240411', licensePlate: 'NS-B2404-NS', model: 'Western Star 47X Heavy Boom' },
-  { id: '1701 - MTN 4X Mac Boom', name: '1701 - MTN 4X Mac Boom', truckName: '1701 - MTN 4X Mac Boom', vehicleId: '1701 - MTN 4X Mac Boom', lat: 44.6934, lng: -63.5912, speed: 0, heading: 180, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1701', name: 'No Driver' }, vin: '1M2AG18C3HM170177', licensePlate: 'NS-B1701-NS', model: 'Mack Granite 4x2 Boom Crane' },
-  { id: '1804 - MTN S/A Curtain', name: '1804 - MTN S/A Curtain', truckName: '1804 - MTN S/A Curtain', vehicleId: '1804 - MTN S/A Curtain', lat: 44.6915, lng: -63.5955, speed: 0, heading: 0, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1804', name: 'No Driver' }, vin: '1HTMMSMM5JH180499', licensePlate: 'NS-C1804-NS', model: 'MV607 Single Axle Curtain-side' },
-  { id: '1902 - MTN HH', name: '1902 - MTN HH', truckName: '1902 - MTN HH', vehicleId: '1902 - MTN HH', lat: 44.6940, lng: -63.5930, speed: 0, heading: 270, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-1902', name: 'No Driver' }, vin: '1FVACWFC2KH190222', licensePlate: 'NS-H1902-NS', model: 'M2 106 Highway Hauler' },
-  { id: 'PEI F550 Box', name: 'PEI F550 Box', truckName: 'PEI F550 Box', vehicleId: 'PEI F550 Box', lat: 46.2382, lng: -63.1311, speed: 0, heading: 90, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-550', name: 'No Driver' }, vin: '1FDOW5HT1NEA55055', licensePlate: 'PEI-B550-PE', model: 'F-550 Super Duty 16ft Box' },
-  { id: 'PEI WS BOOM', name: 'PEI WS BOOM', truckName: 'PEI WS BOOM', vehicleId: 'PEI WS BOOM', lat: 46.2415, lng: -63.1280, speed: 0, heading: 180, status: 'STOPPED', ignitionStatus: 'OFF', driver: { id: 'DRV-990', name: 'No Driver' }, vin: '5KJACWDD8PP55066', licensePlate: 'PEI-B990-PE', model: 'Western Star 4700 Boom Crane' }
-];
-
-export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona_atlantic') {
-  let dbTrucks = [];
-  try {
-    const supabase = getSupabase();
-    let query = supabase.from('trucks').select('*');
-    if (tenantId) {
-      query = query.eq('tenantId', tenantId);
+function deserializeTruckFields(t) {
+  const copy = { ...t };
+  if (typeof copy.type === 'string' && copy.type.includes('||')) {
+    const parts = copy.type.split('||');
+    copy.type = parts[0] || copy.type;
+    for (const part of parts.slice(1)) {
+      if (part.startsWith('TEL:')) {
+        try {
+          const tel = JSON.parse(part.slice(4));
+          Object.assign(copy, tel);
+        } catch {}
+      }
     }
-    const { data, error } = await query;
-    if (!error && Array.isArray(data) && data.length > 0) {
-      dbTrucks = data;
+  }
+  return copy;
+}
+
+export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona_atlantic', req = null) {
+  let dbTrucks = [];
+  let gpsUnits = [];
+  let dbDeliveries = [];
+  const candidates = getOrgIdCandidates(tenantId || 'rona_atlantic');
+
+  try {
+    const supabase = getSupabase(req);
+    let truckQuery = supabase.from('trucks').select('*');
+    let gpsQuery = supabase.from('gps_units_setup').select('*');
+    let deliveryQuery = supabase.from('deliveries').select('*');
+    if (candidates.length > 0) {
+      truckQuery = truckQuery.in('tenantId', candidates);
+      gpsQuery = gpsQuery.in('tenantId', candidates);
+      deliveryQuery = deliveryQuery.in('tenantId', candidates);
+    }
+    const [truckRes, gpsRes, delRes] = await Promise.all([
+      Promise.resolve(truckQuery).catch(() => ({ data: [] })),
+      Promise.resolve(gpsQuery).catch(() => ({ data: [] })),
+      Promise.resolve(deliveryQuery).catch(() => ({ data: [] })),
+    ]);
+    if (!truckRes.error && Array.isArray(truckRes.data)) {
+      dbTrucks = truckRes.data;
+    }
+    if (!gpsRes?.error && Array.isArray(gpsRes?.data)) {
+      gpsUnits = gpsRes.data;
+    }
+    if (!delRes?.error && Array.isArray(delRes?.data)) {
+      dbDeliveries = delRes.data;
     }
   } catch (e) {
     console.warn('[Telematics Helper] Supabase query notice:', e?.message || e);
@@ -815,20 +983,29 @@ export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona
     return m ? m[1] : null;
   }
 
-  // Fallback to default tenant trucks if Supabase query returned no trucks
-  if (dbTrucks.length === 0) {
-    if (tenantId === 'rona_atlantic') {
-      dbTrucks = FALLBACK_AUTHENTIC_FLEET.slice(0, 16).map(t => ({
-        ...t,
-        tenantId: 'rona_atlantic'
-      }));
-    }
+  const gpsUnitMap = new Map();
+  for (const g of gpsUnits) {
+    if (g.assignedTruckId) gpsUnitMap.set(String(g.assignedTruckId).toLowerCase(), g);
+    if (g.deviceId) gpsUnitMap.set(String(g.deviceId).toLowerCase(), g);
   }
 
   // Deduplicate active tenant trucks from the database by unit number and name
   const uniqueDbTrucks = [];
   const seenDbKeys = new Set();
-  for (const t of dbTrucks) {
+  for (const rawT of dbTrucks) {
+    const t = deserializeTruckFields(rawT);
+    const matchedGps =
+      gpsUnitMap.get(String(t.id).toLowerCase()) ||
+      (t.gps_device_id ? gpsUnitMap.get(String(t.gps_device_id).toLowerCase()) : null);
+    if (matchedGps) {
+      if (typeof matchedGps.lastLatitude === 'number' && Number.isFinite(matchedGps.lastLatitude)) {
+        t.lat = matchedGps.lastLatitude;
+      }
+      if (typeof matchedGps.lastLongitude === 'number' && Number.isFinite(matchedGps.lastLongitude)) {
+        t.lng = matchedGps.lastLongitude;
+      }
+    }
+
     const idKey = String(t.id || '').toLowerCase().trim();
     const nameKey = String(t.name || t.id || '').toLowerCase().trim();
     const u = extractUnit(t.name) || extractUnit(t.id);
@@ -837,12 +1014,15 @@ export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona
       seenDbKeys.add(key);
       uniqueDbTrucks.push(t);
     } else {
-      // If duplicate has an assigned driver, preserve it
-      const existing = uniqueDbTrucks.find(et => {
+      const existing = uniqueDbTrucks.find((et) => {
         const eu = extractUnit(et.name) || extractUnit(et.id);
         return (eu && eu === u) || String(et.name || et.id).toLowerCase().trim() === nameKey;
       });
-      if (existing && t.driver && !['no driver', 'unassigned', ''].includes(String(t.driver).trim().toLowerCase())) {
+      if (
+        existing &&
+        t.driver &&
+        !['no driver', 'unassigned', ''].includes(String(t.driver).trim().toLowerCase())
+      ) {
         existing.driver = t.driver;
         if (t.driverId || t.assigned_driver_id) {
           existing.driverId = t.driverId || t.assigned_driver_id;
@@ -851,11 +1031,13 @@ export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona
     }
   }
 
-  const rawList = Array.isArray(fcVehicles) && fcVehicles.length > 0 
-    ? fcVehicles 
-    : FALLBACK_AUTHENTIC_FLEET;
+  const rawList = Array.isArray(fcVehicles) ? fcVehicles : [];
 
-  // Build fast lookup indices for incoming Fleet Complete live telematics
+  // If tenant has no DB trucks yet, return only live Fleet Complete vehicles (never demo data)
+  if (uniqueDbTrucks.length === 0) {
+    return rawList;
+  }
+
   const fcById = new Map();
   const fcByName = new Map();
   const fcByUnit = new Map();
@@ -876,43 +1058,50 @@ export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona
     if (vPlate) fcByPlate.set(vPlate, fv);
   });
 
-  // STRICTLY limit the returned list to the active tenant's trucks in Supabase.
-  // Enrich each database truck with real-time Fleet Complete telemetry when matched.
-  const scopedVehicles = uniqueDbTrucks.map((dt, idx) => {
+  return uniqueDbTrucks.map((dt, idx) => {
     const tId = String(dt.id || '').toLowerCase().trim();
     const tName = String(dt.name || dt.id || '').toLowerCase().trim();
     const tVin = String(dt.vin || '').toLowerCase().trim();
     const tPlate = String(dt.licensePlate || '').toLowerCase().trim();
     const tUnit = extractUnit(tName) || extractUnit(tId);
 
-    const fv = (tUnit ? fcByUnit.get(tUnit) : null) ||
-               fcById.get(tId) ||
-               fcByName.get(tName) ||
-               (tVin ? fcByVin.get(tVin) : null) ||
-               (tPlate ? fcByPlate.get(tPlate) : null);
+    const fv =
+      (tUnit ? fcByUnit.get(tUnit) : null) ||
+      fcById.get(tId) ||
+      fcByName.get(tName) ||
+      (tVin ? fcByVin.get(tVin) : null) ||
+      (tPlate ? fcByPlate.get(tPlate) : null);
 
-    const isLive = !!fv;
-    const lat = fv && typeof fv.lat === 'number' && Number.isFinite(fv.lat)
-      ? fv.lat
-      : (typeof dt.lat === 'number' && Number.isFinite(dt.lat)
-          ? dt.lat
-          : (typeof dt.currentLatitude === 'number' && Number.isFinite(dt.currentLatitude)
-              ? dt.currentLatitude
-              : (typeof dt.gpsLat === 'number' && Number.isFinite(dt.gpsLat) ? dt.gpsLat : 44.69098 + (idx * 0.01))));
+    const isLive = Boolean(fv);
+    const lat =
+      fv && typeof fv.lat === 'number' && Number.isFinite(fv.lat)
+        ? fv.lat
+        : (typeof dt.lat === 'number' && Number.isFinite(dt.lat)
+            ? dt.lat
+            : (typeof dt.currentLatitude === 'number' && Number.isFinite(dt.currentLatitude)
+                ? dt.currentLatitude
+                : (typeof dt.gpsLat === 'number' && Number.isFinite(dt.gpsLat)
+                    ? dt.gpsLat
+                    : 44.69098 + idx * 0.01)));
 
-    const lng = fv && typeof fv.lng === 'number' && Number.isFinite(fv.lng)
-      ? fv.lng
-      : (typeof dt.lng === 'number' && Number.isFinite(dt.lng)
-          ? dt.lng
-          : (typeof dt.currentLongitude === 'number' && Number.isFinite(dt.currentLongitude)
-              ? dt.currentLongitude
-              : (typeof dt.gpsLng === 'number' && Number.isFinite(dt.gpsLng) ? dt.gpsLng : -63.59854 + (idx * 0.01))));
+    const lng =
+      fv && typeof fv.lng === 'number' && Number.isFinite(fv.lng)
+        ? fv.lng
+        : (typeof dt.lng === 'number' && Number.isFinite(dt.lng)
+            ? dt.lng
+            : (typeof dt.currentLongitude === 'number' && Number.isFinite(dt.currentLongitude)
+                ? dt.currentLongitude
+                : (typeof dt.gpsLng === 'number' && Number.isFinite(dt.gpsLng)
+                    ? dt.gpsLng
+                    : -63.59854 + idx * 0.01)));
 
     const speed = fv && typeof fv.speed === 'number' && Number.isFinite(fv.speed) ? fv.speed : 0;
     const heading = fv && typeof fv.heading === 'number' && Number.isFinite(fv.heading) ? fv.heading : 0;
     const ignStatus = fv ? (fv.ignitionStatus || (speed > 0 ? 'ON' : 'OFF')) : 'OFF';
-    const status = fv ? (fv.status || (speed > 0 ? 'MOVING' : (ignStatus === 'IDLE' ? 'IDLE' : 'STOPPED'))) : 'STOPPED';
-    const timestamp = fv?.timestamp || new Date().toISOString();
+    const status = fv
+      ? (fv.status || (speed > 0 ? 'MOVING' : (ignStatus === 'IDLE' ? 'IDLE' : 'STOPPED')))
+      : 'STOPPED';
+    const timestamp = fv?.timestamp || dt.gpsLastHandshake || new Date().toISOString();
 
     const telemetryObj = fv?.telematics || fv?.telemetry || {
       latitude: lat,
@@ -926,23 +1115,51 @@ export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona
       ignitionStatus: ignStatus,
       fuelPercent: fv?.fuelPercent || dt.fuelLevel || 75,
       fuelLevel: fv?.fuelLevel || dt.fuelLevel || 75,
-      odometer: fv?.odometer || dt.odometer || (54200 + (idx * 2100)),
+      odometer: fv?.odometer || dt.odometer || (54200 + idx * 2100),
       batteryVoltage: ignStatus === 'ON' ? 14.1 : 12.6,
       coolantTemp: ignStatus === 'ON' ? 88 : 22,
-      lastUpdated: timestamp
+      lastUpdated: timestamp,
     };
 
-    const effectiveDriver = (dt.driver && !['no driver', 'unassigned', ''].includes(String(dt.driver).trim().toLowerCase()))
-      ? dt.driver
-      : (typeof fv?.driver === 'string' ? fv.driver : (fv?.driver?.name || 'Unassigned'));
+    const effectiveDriver =
+      dt.driver && !['no driver', 'unassigned', ''].includes(String(dt.driver).trim().toLowerCase())
+        ? dt.driver
+        : (typeof fv?.driver === 'string' ? fv.driver : (fv?.driver?.name || 'Unassigned'));
 
-    const effectiveDriverId = dt.driverId || dt.assigned_driver_id || (typeof fv?.driver === 'object' ? fv.driver?.id : `DRV-${idx + 101}`);
+    const effectiveDriverId =
+      dt.driverId ||
+      dt.assigned_driver_id ||
+      (typeof fv?.driver === 'object' ? fv.driver?.id : `DRV-${idx + 101}`);
+
+    const vehicleId = String(dt.id || dt.name || `TRK-${idx + 1}`);
+    const truckName = String(dt.name || dt.id || `Unit #${idx + 1}`);
+
+    const truckDeliveries = dbDeliveries.filter(
+      (d) =>
+        d.assignedTruckId === vehicleId ||
+        d.assignedTruck === vehicleId ||
+        d.assignedTruckId === truckName ||
+        d.assignedTruck === truckName
+    );
+    const stops = truckDeliveries.map((del, sIdx) => ({
+      id: del.id || `stop-${vehicleId}-${sIdx + 1}`,
+      stopNumber: sIdx + 1,
+      customerName: del.customerName || `Customer Stop #${sIdx + 1}`,
+      address: del.address || del.deliveryAddress || `${del.city || 'Dartmouth'}, ${del.province || 'NS'}`,
+      lat: del.lat || lat,
+      lng: del.lng || lng,
+      status: del.status === 'Delivered' ? 'COMPLETED' : (sIdx === 0 ? 'ACTIVE' : 'PENDING'),
+      estimatedArrival: del.estimatedArrival || del.scheduledTime || undefined,
+      notes: del.notes || del.specialInstructions || '',
+    }));
+    const completedStops = stops.filter((s) => s.status === 'COMPLETED').length;
+    const nextStopObj = stops.find((s) => s.status === 'ACTIVE') || stops[0];
 
     return {
-      id: String(dt.id || dt.name || `TRK-${idx + 1}`),
-      vehicleId: String(dt.id || dt.name || `TRK-${idx + 1}`),
-      truckName: String(dt.name || dt.id || `Unit #${idx + 1}`),
-      name: String(dt.name || dt.id || `Unit #${idx + 1}`),
+      id: vehicleId,
+      vehicleId,
+      truckName,
+      name: truckName,
       vin: dt.vin || fv?.vin || `1FTMF1E55MKD${51000 + idx}`,
       licensePlate: dt.licensePlate || fv?.licensePlate || `PR-${9020 + idx}`,
       model: dt.type || dt.model || fv?.model || 'Commercial Vehicle',
@@ -960,14 +1177,27 @@ export async function matchAndScopeToDatabaseTrucks(fcVehicles, tenantId = 'rona
       idlingMins: fv?.idlingMins || 0,
       driver: {
         id: effectiveDriverId,
-        name: effectiveDriver
+        name: effectiveDriver,
       },
       telematics: telemetryObj,
       telemetry: telemetryObj,
+      activeRoute: stops.length > 0
+        ? {
+            routeId: `RT-${vehicleId.replace(/[^a-zA-Z0-9]/g, '').slice(-4) || String(idx + 101)}`,
+            driverName: effectiveDriver,
+            driverId: effectiveDriverId,
+            totalStops: stops.length,
+            completedStops,
+            nextStop: nextStopObj?.address || undefined,
+            eta: nextStopObj?.estimatedArrival || undefined,
+            scheduledETA: stops[stops.length - 1]?.estimatedArrival || nextStopObj?.estimatedArrival || undefined,
+            remainingDistance: `${Math.max(1.2, (stops.length - completedStops) * 3.4).toFixed(1)} km`,
+            remainingDuration: `${Math.max(5, (stops.length - completedStops) * 8)} min`,
+            stops,
+          }
+        : null,
       isLive,
-      source: isLive ? (fv?.source || 'fleet_complete') : 'supabase_trucks'
+      source: isLive ? (fv?.source || 'fleet_complete') : 'supabase_trucks',
     };
   });
-
-  return scopedVehicles;
 }

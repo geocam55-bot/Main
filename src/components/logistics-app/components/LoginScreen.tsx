@@ -6,6 +6,7 @@ import { Shield, Key, CheckCircle2, ArrowRight, Mail, Lock, Building2, UserCheck
 import { motion, AnimatePresence } from 'motion/react';
 import { PROSPACES_LOGISTICS_LOGO, PROSPACES_LOGISTICS_LOGO_DARK, LOGO_BASE64 } from '../../LogoBase64';
 import { setAppSessionToken } from '../../../utils/server-headers';
+import { createClient as createSupabaseAuthClient } from '../../../utils/supabase/client';
 
 const prospacesLogo = PROSPACES_LOGISTICS_LOGO || '/logistics-logo.png';
 const prospacesLogoDark = PROSPACES_LOGISTICS_LOGO_DARK || '/logistics-logo-dark.png';
@@ -198,6 +199,14 @@ export default function LoginScreen({ onLoginSuccess, tenantsList, onBackToLandi
       }
 
       if (result && result.found && result.user && !result.error) {
+        if (result.session?.access_token && result.session?.refresh_token) {
+          try {
+            await createSupabaseAuthClient().auth.setSession({
+              access_token: result.session.access_token,
+              refresh_token: result.session.refresh_token,
+            });
+          } catch {}
+        }
         const appTok = result.appToken || (typeof result.token === 'string' && result.token.startsWith('hs1.') ? result.token : null);
         if (appTok) {
           setAppSessionToken(appTok);

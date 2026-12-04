@@ -3,6 +3,8 @@ import {
   authenticateSecureEnvCaller,
   authorizeScopeAccess,
   isMissingTableError,
+  loadSystemVariables,
+  syncRuntimeEnvIfNeeded,
   tryAutoProvisionTables,
 } from '../_lib/secureEnvHelper.js';
 
@@ -27,7 +29,7 @@ export default async function handler(req, res) {
       return res.status(access.status).json({ success: false, error: access.error, vars: [] });
     }
 
-    if (scope === 'system' && authCtx.isAppSession && authCtx.hasServiceRole === false) {
+    if (scope === 'system' && authCtx.isAppSession && authCtx.hasServiceRole === false && !authCtx.hasValidUserJwt) {
       return res.status(503).json({
         success: false,
         error: 'System variables are unavailable because the LIVE deployment is missing SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY). Configure it in the deployment environment and redeploy.',
@@ -135,27 +137,82 @@ export default async function handler(req, res) {
     if (error) {
       return res.status(500).json({ success: false, error: error.message, vars: [] });
     }
-    const visibleVars = (data || []).filter((row) => !String(row?.key || '').startsWith('__'));
-    
-    // Merge any kv_store items if missing from app_env_vars
+    const byKey = new Map();
+    const tsMs = (v) => {
+      const ms = v?.updated_at ? Date.parse(String(v.updated_at)) : 0;
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const putVar = (row) => {
+      if (!row || !row.key || String(row.key).startsWith('__')) return;
+      const prev = byKey.get(row.key);
+      if (!prev || tsMs(row) >= tsMs(prev)) {
+        byKey.set(row.key, row);
+      }
+    };
+
+    const appKeys = new Set();
+    for (const row of data || []) {
+      if (row?.key) appKeys.add(String(row.key).trim().toUpperCase());
+      putVar(row);
+    }
+
+    const kvByKey = new Map();
     try {
       const { data: kvData } = await client
         .from('kv_store_8405be07')
         .select('key, value')
         .like('key', 'system_env_var:%');
       if (Array.isArray(kvData) && kvData.length > 0) {
-        const existingKeys = new Set(visibleVars.map((v) => v.key));
         for (const row of kvData) {
           const v = row?.value;
-          if (v && typeof v === 'object' && v.key && !existingKeys.has(v.key) && !String(v.key).startsWith('__')) {
-            visibleVars.push(v);
-            existingKeys.add(v.key);
+          if (v && typeof v === 'object' && v.key) {
+            const normKey = String(v.key).trim().toUpperCase();
+            kvByKey.set(v.key, v);
+            if (!hasVisibleAppVars) {
+              putVar(v);
+            } else if (!normKey.startsWith('__') && !appKeys.has(normKey)) {
+              Promise.resolve(
+                client.from('kv_store_8405be07').delete().eq('key', row.key)
+              ).catch(() => {});
+            } else if (appKeys.has(normKey)) {
+              putVar(v);
+            }
           }
         }
-        visibleVars.sort((a, b) => String(a.key).localeCompare(String(b.key)));
       }
     } catch {}
 
+    if (Array.isArray(data) && data.length > 0) {
+      for (const row of data) {
+        if (!row || !row.key || String(row.key).startsWith('__')) continue;
+        const kvRow = kvByKey.get(row.key);
+        if (!kvRow || tsMs(row) > tsMs(kvRow) || String(kvRow.value ?? '') !== String(row.value ?? '')) {
+          if (tsMs(row) >= tsMs(kvRow)) {
+            if (typeof syncRuntimeEnvIfNeeded === 'function') {
+              syncRuntimeEnvIfNeeded(row.key, row.value);
+            }
+            Promise.resolve(
+              client.from('kv_store_8405be07').upsert({
+                key: `system_env_var:${row.key}`,
+                value: {
+                  key: row.key,
+                  value: row.value,
+                  description: row.description || null,
+                  updated_at: row.updated_at || new Date().toISOString(),
+                },
+              })
+            ).catch(() => {});
+          }
+        }
+      }
+    }
+
+    const visibleVars = Array.from(byKey.values()).sort((a, b) =>
+      String(a.key).localeCompare(String(b.key))
+    );
+    if (typeof loadSystemVariables === 'function') {
+      Promise.resolve(loadSystemVariables({ req, forceRefresh: true })).catch(() => {});
+    }
     return res.status(200).json({ success: true, vars: visibleVars });
   } catch (err) {
     return res.status(500).json({

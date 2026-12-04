@@ -13,6 +13,7 @@ import { getTruckImage } from '../lib/truckImages';
 import { getEffectivePdfUrl, openScannedDocumentInNewTab } from './DeliveryQueue';
 import { PhysicalDocumentModal } from './PhysicalDocumentModal';
 import { toast } from 'sonner';
+import { getServerHeaders } from '../../../utils/server-headers';
 
 interface DragDropFreightBoardProps {
   deliveries: DeliveryRecord[];
@@ -1876,10 +1877,12 @@ export default function DragDropFreightBoard({
                                     onClick={async () => {
                                       setActiveTruckMenuId(null);
                                       try {
+                                        const headers = await getServerHeaders().catch(() => ({}));
                                         await fetch('/api/telematics/ping', {
                                           method: 'POST',
-                                          headers: { 'Content-Type': 'application/json' },
-                                          body: JSON.stringify({ truckId: truck.id, name: truck.name })
+                                          headers: { ...headers, 'Content-Type': 'application/json' },
+                                          credentials: 'same-origin',
+                                          body: JSON.stringify({ truckId: truck.id, name: truck.name, tenantId: currentTenant?.id })
                                         });
                                       } catch (e) {}
                                     }}

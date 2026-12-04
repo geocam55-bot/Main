@@ -29,15 +29,7 @@ function ProjectWizardsApp() {
         };
       }
     } catch {}
-    return {
-      id: "USR-57008",
-      name: "George Campbell",
-      email: "george.campbell@ronaatlantic.ca",
-      role: "admin" as UserRole,
-      full_name: "George Campbell",
-      organization_id: "rona_atlantic",
-      organizationId: "rona_atlantic"
-    };
+    return null;
   });
   const [accessDeniedMessage, setAccessDeniedMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);

@@ -40,6 +40,7 @@ import {
   getTruckStoreInfo,
   STORE_COLOR_MAP
 } from '../lib/mapHelpers';
+import { getServerHeaders } from '../../../utils/server-headers';
 
 // Custom Polyline component for Google Maps
 function MapPolyline({ 
@@ -1419,9 +1420,11 @@ function MapInner({
                                   onClick={async () => {
                                     setPopupActionMenuOpen(false);
                                     try {
+                                      const headers = await getServerHeaders().catch(() => ({}));
                                       await fetch('/api/telematics/ping', {
                                         method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
+                                        headers: { ...headers, 'Content-Type': 'application/json' },
+                                        credentials: 'same-origin',
                                         body: JSON.stringify({ truckId: truck.id, name: truck.name })
                                       });
                                       setSysLogs(prev => [`[${new Date().toLocaleTimeString()}] Live Telematics Ping OK: ${truck.name}`, ...prev.slice(0, 3)]);

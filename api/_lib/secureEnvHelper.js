@@ -54,20 +54,37 @@ function cleanEnv(val) {
 
 const DEFAULT_ORG_CANONICAL_ID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
 const SYSTEM_VARS_CACHE_TTL_MS = 30 * 1000;
+const AUTH_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 const systemVarsCache = new Map();
+const authSystemSnapshots = new Map();
+const cacheInvalidators = new Set();
+
+export function registerSystemVarCacheInvalidator(fn) {
+  if (typeof fn === 'function') {
+    cacheInvalidators.add(fn);
+  }
+}
 
 export function invalidateSystemVariablesCache() {
   systemVarsCache.clear();
+  authSystemSnapshots.clear();
+  for (const fn of cacheInvalidators) {
+    try {
+      fn();
+    } catch {}
+  }
 }
 
-function getOrgIdCandidates(organizationId) {
+export function getOrgIdCandidates(organizationId) {
   const raw = cleanEnv(organizationId);
   if (!raw) return [];
   const lower = raw.toLowerCase();
   if (
     [
+      DEFAULT_ORG_CANONICAL_ID,
       'rona_atlantic',
       'org_001',
+      'system-admin-tenant',
       'default-org',
       'default_org',
       'rona-atlantic',
@@ -80,11 +97,23 @@ function getOrgIdCandidates(organizationId) {
       'agfydicwfv8u0rqr5apc',
     ].includes(lower)
   ) {
-    return [DEFAULT_ORG_CANONICAL_ID, raw, 'rona_atlantic', 'org_001'].filter(
+    return [raw, DEFAULT_ORG_CANONICAL_ID, 'rona_atlantic', 'org_001'].filter(
       (v, idx, arr) => v && arr.indexOf(v) === idx
     );
   }
   return [raw];
+}
+
+function getHeaderCaseInsensitive(headers, name) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === lower) {
+      const val = headers[k];
+      return Array.isArray(val) ? val[0] : val;
+    }
+  }
+  return undefined;
 }
 
 export function getSupabaseEnv(reqOrToken = null) {
@@ -102,17 +131,22 @@ export function getSupabaseEnv(reqOrToken = null) {
   const hasServiceRole = Boolean(serviceRoleKey);
 
   let effectiveKey = serviceRoleKey || publicAnonKey;
+  let bearer = '';
   let globalHeaders = undefined;
   if (!hasServiceRole && reqOrToken) {
-    let bearer = '';
     if (typeof reqOrToken === 'string') {
-      bearer = cleanEnv(reqOrToken.replace(/^Bearer\s+/i, ''));
+      const candidate = cleanEnv(reqOrToken.replace(/^Bearer\s+/i, ''));
+      if (candidate && candidate.split('.').length === 3 && !candidate.startsWith('hs1.') && candidate !== publicAnonKey) {
+        bearer = candidate;
+      }
     } else if (reqOrToken && typeof reqOrToken === 'object' && reqOrToken.headers) {
-      const xTok = cleanEnv(reqOrToken.headers['x-user-token']);
-      const rawAuth = String(reqOrToken.headers.authorization || '');
-      const authTok = rawAuth.startsWith('Bearer ') ? cleanEnv(rawAuth.slice(7)) : '';
-      const candidate = xTok || (authTok && authTok !== publicAnonKey ? authTok : '');
-      if (candidate && candidate.split('.').length === 3 && !candidate.startsWith('hs1.')) {
+      const xTok = cleanEnv(getHeaderCaseInsensitive(reqOrToken.headers, 'x-user-token'));
+      const rawAuth = String(getHeaderCaseInsensitive(reqOrToken.headers, 'authorization') || '');
+      const authTok = rawAuth.replace(/^Bearer\s+/i, '').trim();
+      const candidate =
+        (xTok && xTok.split('.').length === 3 && !xTok.startsWith('hs1.') ? xTok : '') ||
+        (authTok && authTok !== publicAnonKey && authTok.split('.').length === 3 && !authTok.startsWith('hs1.') ? authTok : '');
+      if (candidate) {
         bearer = candidate;
       }
     }
@@ -130,6 +164,7 @@ export function getSupabaseEnv(reqOrToken = null) {
     supabaseUrl,
     publicAnonKey,
     hasServiceRole,
+    hasUserAuth: Boolean(bearer),
     adminClient,
   };
 }
@@ -435,12 +470,39 @@ export async function authenticateSecureEnvCaller(req) {
     appTokensToCheck.push(cookieSession);
   }
 
+  const candidateTokens = [
+    xUserToken,
+    bearerAuth && bearerAuth !== publicAnonKey ? bearerAuth : '',
+  ]
+    .map((t) => String(t || '').trim())
+    .filter((t) => t.split('.').length === 3 && !t.startsWith('admin-fallback-token-') && !t.startsWith('hs1.'));
+
+  const resolveOptionalUserScopedDb = async () => {
+    if (hasServiceRole || candidateTokens.length === 0) {
+      return { dbClient: adminClient, hasValidUserJwt: false };
+    }
+    for (const tok of candidateTokens) {
+      try {
+        const { data: uData, error: uErr } = await adminClient.auth.getUser(tok);
+        if (!uErr && uData?.user) {
+          const userScopedClient = createClient(supabaseUrl, publicAnonKey, {
+            global: { headers: { Authorization: `Bearer ${tok}` } },
+            auth: { persistSession: false },
+          });
+          return { dbClient: userScopedClient, hasValidUserJwt: true };
+        }
+      } catch {}
+    }
+    return { dbClient: adminClient, hasValidUserJwt: false };
+  };
+
   for (const appToken of appTokensToCheck) {
     const claims = verifyAppSessionToken(appToken);
     if (claims && claims.sub) {
       const role = String(claims.role || 'standard_user');
       const email = String(claims.email || '').toLowerCase().trim();
       const organizationId = claims.organizationId ? String(claims.organizationId) : null;
+      const { dbClient: scopedDb, hasValidUserJwt } = await resolveOptionalUserScopedDb();
       return {
         error: null,
         status: 200,
@@ -450,20 +512,14 @@ export async function authenticateSecureEnvCaller(req) {
         isSuperAdmin: isSuperAdminRoleOrEmail(role, email),
         isAdmin: isAdminRole(role) || isSuperAdminRoleOrEmail(role, email),
         organizationId,
-        dbClient: adminClient,
+        dbClient: scopedDb,
         adminClient,
         hasServiceRole,
+        hasValidUserJwt,
         isAppSession: true,
       };
     }
   }
-
-  const candidateTokens = [
-    xUserToken,
-    bearerAuth && bearerAuth !== publicAnonKey ? bearerAuth : '',
-  ]
-    .map((t) => String(t || '').trim())
-    .filter((t) => t.split('.').length === 3 && !t.startsWith('admin-fallback-token-') && !t.startsWith('hs1.'));
 
   for (const token of candidateTokens) {
     const { data: authData, error: authErr } = await adminClient.auth.getUser(token);
@@ -673,36 +729,68 @@ export function syncRuntimeEnvIfNeeded(key, value) {
 
 export async function loadSystemVariables({ organizationId = null, client = null, req = null, forceRefresh = false } = {}) {
   const orgCandidates = getOrgIdCandidates(organizationId);
-  const cacheKey = orgCandidates[0] || '__global__';
+  const envInfo = getSupabaseEnv(req);
+  const isAuthenticatedScope = Boolean(client || envInfo.hasServiceRole || envInfo.hasUserAuth);
+  const orgCacheKey = orgCandidates.includes(DEFAULT_ORG_CANONICAL_ID)
+    ? DEFAULT_ORG_CANONICAL_ID
+    : (orgCandidates[0] || '__global__');
+  const fullCacheKey = `${orgCacheKey}:${isAuthenticatedScope ? 'auth' : 'anon'}`;
+
   const now = Date.now();
   if (!forceRefresh) {
-    const cached = systemVarsCache.get(cacheKey);
+    const cached = systemVarsCache.get(fullCacheKey);
     if (cached && now - cached.timestamp < SYSTEM_VARS_CACHE_TTL_MS) {
       return cached.data;
     }
   }
 
-  const sb = client || getSupabaseEnv(req).adminClient;
+  const sb = client || envInfo.adminClient;
   const systemVars = {};
+  const systemVarTimestamps = {};
   const tenantVars = {};
+  const tenantVarTimestamps = {};
+  let readAppEnvVars = false;
+  let readTenantEnvVars = false;
 
-  const assignIfValid = (target, k, v) => {
+  const parseTimestampMs = (ts) => {
+    if (!ts) return 0;
+    const ms = Date.parse(String(ts));
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  const assignIfNewerOrEmpty = (target, tsMap, k, v, updatedAt = null) => {
     const key = String(k || '').trim().toUpperCase();
     const val = v === undefined || v === null ? '' : String(v).trim();
     if (!key || key === SUPER_ADMIN_HASH_KEY || !val) return;
-    target[key] = val;
+    const incomingMs = parseTimestampMs(updatedAt);
+    const existingMs = tsMap[key] || 0;
+    if (!(key in target) || (incomingMs > 0 && incomingMs >= existingMs)) {
+      target[key] = val;
+      if (incomingMs > 0) tsMap[key] = incomingMs;
+    }
   };
 
   // 1. Base fallback from kv_store_8405be07 (accessible even when service_role is absent)
+  const kvTimestamps = {};
+  const kvValues = {};
   try {
-    const { data, error } = await sb
+    let { data, error } = await sb
       .from('kv_store_8405be07')
       .select('key, value')
       .like('key', 'system_env_var:%');
+    if (error && envInfo.hasUserAuth) {
+      const anonFallback = createClient(envInfo.supabaseUrl, envInfo.publicAnonKey, { auth: { persistSession: false } });
+      ({ data, error } = await anonFallback
+        .from('kv_store_8405be07')
+        .select('key, value')
+        .like('key', 'system_env_var:%'));
+    }
     if (!error && Array.isArray(data)) {
       for (const row of data) {
-        const k = row?.value?.key || String(row?.key || '').replace(/^system_env_var:/, '');
-        assignIfValid(systemVars, k, row?.value?.value);
+        const k = String(row?.value?.key || String(row?.key || '').replace(/^system_env_var:/, '')).trim().toUpperCase();
+        kvTimestamps[k] = parseTimestampMs(row?.value?.updated_at);
+        if (row?.value?.value !== undefined) kvValues[k] = String(row.value.value).trim();
+        assignIfNewerOrEmpty(systemVars, systemVarTimestamps, k, row?.value?.value, row?.value?.updated_at);
       }
     }
   } catch {}
@@ -711,10 +799,10 @@ export async function loadSystemVariables({ organizationId = null, client = null
   try {
     const { data, error } = await sb
       .from('system_settings')
-      .select('setting_key, setting_value');
+      .select('setting_key, setting_value, updated_at');
     if (!error && Array.isArray(data)) {
       for (const row of data) {
-        assignIfValid(systemVars, row?.setting_key, row?.setting_value);
+        assignIfNewerOrEmpty(systemVars, systemVarTimestamps, row?.setting_key, row?.setting_value, row?.updated_at);
       }
     }
   } catch {}
@@ -723,10 +811,44 @@ export async function loadSystemVariables({ organizationId = null, client = null
   try {
     const { data, error } = await sb
       .from('app_env_vars')
-      .select('key, value');
+      .select('key, value, description, updated_at');
     if (!error && Array.isArray(data)) {
+      if (data.length > 0 || isAuthenticatedScope) {
+        readAppEnvVars = true;
+      }
+      const appEnvKeys = new Set();
       for (const row of data) {
-        assignIfValid(systemVars, row?.key, row?.value);
+        const k = String(row?.key || '').trim().toUpperCase();
+        if (k) appEnvKeys.add(k);
+        const rowMs = parseTimestampMs(row?.updated_at);
+        const kvMs = kvTimestamps[k] || 0;
+        assignIfNewerOrEmpty(systemVars, systemVarTimestamps, row?.key, row?.value, row?.updated_at);
+        if (k && !k.startsWith('__') && row?.value !== undefined && (rowMs > kvMs || (!(k in kvValues) && rowMs >= kvMs))) {
+          Promise.resolve(
+            sb.from('kv_store_8405be07').upsert({
+              key: `system_env_var:${k}`,
+              value: {
+                key: k,
+                value: String(row.value).trim(),
+                description: row.description || null,
+                updated_at: row.updated_at || new Date().toISOString(),
+              },
+            })
+          ).catch(() => {});
+        }
+      }
+
+      // If app_env_vars is readable and populated, do not allow deleted keys to resurrect from kv_store_8405be07
+      if (data.length > 0) {
+        for (const kvKey of Object.keys(kvValues)) {
+          if (!kvKey.startsWith('__') && !appEnvKeys.has(kvKey)) {
+            delete systemVars[kvKey];
+            delete systemVarTimestamps[kvKey];
+            Promise.resolve(
+              sb.from('kv_store_8405be07').delete().eq('key', `system_env_var:${kvKey}`)
+            ).catch(() => {});
+          }
+        }
       }
     }
   } catch {}
@@ -736,13 +858,13 @@ export async function loadSystemVariables({ organizationId = null, client = null
     try {
       const { data, error } = await sb
         .from('tenant_settings')
-        .select('organization_id, setting_key, setting_value')
+        .select('organization_id, setting_key, setting_value, updated_at')
         .in('organization_id', orgCandidates);
       if (!error && Array.isArray(data)) {
         for (const targetOrg of [...orgCandidates].reverse()) {
           for (const row of data) {
             if (row?.organization_id === targetOrg) {
-              assignIfValid(tenantVars, row?.setting_key, row?.setting_value);
+              assignIfNewerOrEmpty(tenantVars, tenantVarTimestamps, row?.setting_key, row?.setting_value, row?.updated_at);
             }
           }
         }
@@ -752,18 +874,47 @@ export async function loadSystemVariables({ organizationId = null, client = null
     try {
       const { data, error } = await sb
         .from('tenant_env_vars')
-        .select('organization_id, key, value')
+        .select('organization_id, key, value, updated_at')
         .in('organization_id', orgCandidates);
       if (!error && Array.isArray(data)) {
+        if (data.length > 0 || isAuthenticatedScope) {
+          readTenantEnvVars = true;
+        }
         for (const targetOrg of [...orgCandidates].reverse()) {
           for (const row of data) {
             if (row?.organization_id === targetOrg) {
-              assignIfValid(tenantVars, row?.key, row?.value);
+              assignIfNewerOrEmpty(tenantVars, tenantVarTimestamps, row?.key, row?.value, row?.updated_at);
             }
           }
         }
       }
     } catch {}
+  }
+
+  // If this call could not read RLS-protected tables (anon server poll / background sync),
+  // overlay any authenticated snapshot captured earlier in this runtime process if still fresh.
+  if (!readAppEnvVars || (orgCandidates.length > 0 && !readTenantEnvVars)) {
+    const snap = authSystemSnapshots.get(orgCacheKey) || authSystemSnapshots.get('__global__');
+    if (snap && now - snap.timestamp < AUTH_SNAPSHOT_TTL_MS) {
+      if (!readAppEnvVars && snap.systemVars) {
+        for (const [k, v] of Object.entries(snap.systemVars)) {
+          assignIfNewerOrEmpty(systemVars, systemVarTimestamps, k, v, snap.systemVarTimestamps?.[k]);
+        }
+      }
+      if (orgCandidates.length > 0 && !readTenantEnvVars && snap.tenantVars) {
+        for (const [k, v] of Object.entries(snap.tenantVars)) {
+          assignIfNewerOrEmpty(tenantVars, tenantVarTimestamps, k, v, snap.tenantVarTimestamps?.[k]);
+        }
+      }
+    }
+  } else if (isAuthenticatedScope) {
+    authSystemSnapshots.set(orgCacheKey, {
+      timestamp: now,
+      systemVars: { ...systemVars },
+      systemVarTimestamps: { ...systemVarTimestamps },
+      tenantVars: { ...tenantVars },
+      tenantVarTimestamps: { ...tenantVarTimestamps },
+    });
   }
 
   const vars = { ...systemVars, ...tenantVars };
@@ -775,7 +926,7 @@ export async function loadSystemVariables({ organizationId = null, client = null
   }
 
   const result = { vars, systemVars, tenantVars };
-  systemVarsCache.set(cacheKey, { timestamp: now, data: result });
+  systemVarsCache.set(fullCacheKey, { timestamp: now, data: result });
   return result;
 }
 

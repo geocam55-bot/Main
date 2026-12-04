@@ -241,11 +241,25 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
     fetchTelematicsStatus();
   }, []);
 
+  const resolveActiveTenantId = () => {
+    try {
+      const stored = localStorage.getItem('prospaces_active_tenant');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed?.id) return String(parsed.id);
+      }
+      const org = localStorage.getItem('currentOrgId');
+      if (org) return org;
+    } catch {}
+    return 'rona_atlantic';
+  };
+
   const fetchTelematicsStatus = async () => {
     setLoadingStatus(true);
     try {
       const headers = await getServerHeaders();
-      const res = await fetch('/api/v1/telematics/status', {
+      const tenantId = resolveActiveTenantId();
+      const res = await fetch(`/api/v1/telematics/status?tenantId=${encodeURIComponent(tenantId)}`, {
         headers,
         credentials: 'same-origin',
       });
@@ -287,13 +301,22 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
     setSyncingFleet(true);
     try {
       const headers = await getServerHeaders();
+      const tenantId = resolveActiveTenantId();
       const res = await fetch('/api/v1/telematics/sync', {
         method: 'POST',
-        headers: { ...headers, 'X-Requested-With': 'XMLHttpRequest' },
+        headers: { ...headers, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         credentials: 'same-origin',
+        body: JSON.stringify({ tenantId }),
       });
       if (res.ok) {
-        setSuccessMsg('Fleet Complete telematics synchronized successfully across all fleet vehicles.');
+        const data = await res.json().catch(() => ({}));
+        if (data?.warning && !data?.fleetCompleteConnected) {
+          setErrorMsg(data.warning);
+          setSuccessMsg(null);
+        } else {
+          setSuccessMsg(data?.message || 'Fleet Complete telematics synchronized successfully across all fleet vehicles.');
+          setErrorMsg(null);
+        }
         await fetchTelematicsStatus();
         if (onRefreshData) onRefreshData();
       } else {
@@ -318,7 +341,8 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
     
     const body: any = {
       connection_type: configMode === 'apikey' ? 'api_key' : 'token',
-      api_url: fcApiUrl.trim()
+      api_url: fcApiUrl.trim(),
+      organizationId: resolveActiveTenantId(),
     };
 
     if (configMode === 'apikey') {
@@ -368,12 +392,16 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
         data = {};
       }
 
-      if (res.ok && data.success) {
+      if (res.ok && data.success && data.fleetCompleteConnected !== false) {
         setFcSuccessMsg(data.message || 'Credentials saved and synced to Settings > System Variables.');
         setFcErrorMsg(null);
         setFcClientSecret('');
         await fetchTelematicsStatus();
       } else {
+        if (res.ok && data.success && data.fleetCompleteConnected === false) {
+          setFcClientSecret('');
+          await fetchTelematicsStatus();
+        }
         setFcErrorMsg(data.error || data.message || `Failed to connect (HTTP ${res.status}). Please verify your credentials or configure them in Settings > System Variables.`);
       }
     } catch (err: any) {
@@ -467,7 +495,7 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
                 <RefreshCw className="h-3 w-3 animate-spin" />
                 <span>Checking gateway...</span>
               </span>
-            ) : (telematicsStatus?.configured && telematicsStatus?.healthStatus !== 'disconnected') ? (
+            ) : (telematicsStatus?.configured && telematicsStatus?.healthStatus === 'connected') ? (
               <div className="flex items-center space-x-1.5">
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping"></span>
                 <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wider rounded-full font-mono">
@@ -477,6 +505,25 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
                   <span className="px-2 py-1 bg-slate-200 text-slate-700 text-[9px] font-bold rounded font-mono">
                     FID: {telematicsStatus.cachedFleetId}
                   </span>
+                )}
+              </div>
+            ) : (telematicsStatus?.configured && telematicsStatus?.healthStatus === 'failed') ? (
+              <div className="flex items-center space-x-1.5">
+                <span className="h-2 w-2 rounded-full bg-rose-500"></span>
+                <span
+                  title={telematicsStatus?.lastError || 'Fleet Complete authentication failed'}
+                  className="px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-800 text-[10px] font-bold uppercase tracking-wider rounded-full font-mono"
+                >
+                  Auth Failed ({telematicsStatus?.activeConfigMode || 'Token'})
+                </span>
+                {onSelectTab && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('system-vars')}
+                    className="px-2 py-1 bg-blue-50 border border-blue-200 text-blue-700 text-[9px] font-bold rounded font-mono hover:bg-blue-100 cursor-pointer"
+                  >
+                    Fix in System Variables
+                  </button>
                 )}
               </div>
             ) : (
@@ -679,6 +726,11 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
                 </span>
               </div>
             </div>
+            {telematicsStatus.lastError && (
+              <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-800">
+                <span className="font-bold">Gateway Diagnostic:</span> {telematicsStatus.lastError}
+              </div>
+            )}
           </div>
         )}
       </div>

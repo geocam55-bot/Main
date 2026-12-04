@@ -269,52 +269,7 @@ export function Users({ user, organization, onOrganizationUpdate }: UsersProps) 
     setIsLoadingUsers(true);
     setError(null);
     
-    const defaultUsers: OrgUser[] = [
-      {
-        id: 'USR-57008',
-        name: 'George Campbell',
-        email: 'george.campbell@ronaatlantic.ca',
-        role: 'admin',
-        status: 'active',
-        organization_id: user.organizationId || 'rona_atlantic',
-        organizationId: user.organizationId || 'rona_atlantic',
-        lastLogin: new Date().toISOString(),
-        phone: '(902) 555-0199'
-      },
-      {
-        id: 'USR-10524',
-        name: 'Bernard Chiasson',
-        email: 'bernard.chiasson@ronaatlantic.ca',
-        role: 'Dispatcher',
-        status: 'active',
-        organization_id: user.organizationId || 'rona_atlantic',
-        organizationId: user.organizationId || 'rona_atlantic',
-        lastLogin: new Date().toISOString(),
-        phone: '(902) 555-0144'
-      },
-      {
-        id: 'USR-30491',
-        name: 'Dave Morrison',
-        email: 'dave.morrison@ronaatlantic.ca',
-        role: 'Driver',
-        status: 'active',
-        organization_id: user.organizationId || 'rona_atlantic',
-        organizationId: user.organizationId || 'rona_atlantic',
-        lastLogin: new Date().toISOString(),
-        phone: '(902) 555-0177'
-      },
-      {
-        id: 'USR-40912',
-        name: 'Sarah MacLeod',
-        email: 'sarah.macleod@ronaatlantic.ca',
-        role: 'Picker',
-        status: 'active',
-        organization_id: user.organizationId || 'rona_atlantic',
-        organizationId: user.organizationId || 'rona_atlantic',
-        lastLogin: new Date().toISOString(),
-        phone: '(902) 555-0133'
-      }
-    ];
+    const defaultUsers: OrgUser[] = [];
 
     const getFallbackUsers = (): OrgUser[] => {
       let overrides: Record<string, Partial<OrgUser> & { __deleted?: boolean }> = {};

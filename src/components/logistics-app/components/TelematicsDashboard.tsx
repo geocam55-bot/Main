@@ -85,6 +85,8 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
     summary: rawSummary,
     isLoading,
     isStreaming,
+    fleetCompleteConnected,
+    warning: telematicsWarning,
     lastUpdated,
     error,
     pollingIntervalMs,
@@ -120,6 +122,10 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
           }
         }
       } catch {}
+    }
+
+    if (activeTenantTrucks.length === 0 && rawVehicles && rawVehicles.length > 0) {
+      return rawVehicles;
     }
 
     // Retain activeTenantTrucks from live state or local cache without hardcoded demo trucks
@@ -456,10 +462,20 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
             </div>
             <div className="flex items-center space-x-2">
               <h1 className="text-sm sm:text-base font-black tracking-tight text-blue-950 dark:text-white">Fleet Telematics &amp; Live GPS</h1>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/80">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
-                Live GPS
-              </span>
+              {fleetCompleteConnected ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/80">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
+                  Live GPS
+                </span>
+              ) : (
+                <span
+                  title={telematicsWarning || error || 'Using database fleet positions'}
+                  className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/80"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 mr-1.5" />
+                  DB Cached
+                </span>
+              )}
             </div>
           </div>
 
@@ -537,6 +553,21 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
             </button>
           </div>
         </div>
+
+        {/* Fleet Complete Warning Banner if credentials need attention */}
+        {(telematicsWarning || error) && !fleetCompleteConnected && (
+          <div className="mt-1.5 px-2.5 py-1 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/80 rounded-lg flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center space-x-2 min-w-0">
+              <AlertCircle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="text-amber-800 dark:text-amber-300 text-[11px] truncate">
+                {telematicsWarning || error}
+              </span>
+            </div>
+            <span className="px-2 py-0.5 bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 text-[9px] font-black rounded uppercase shrink-0">
+              Fleet DB Fallback
+            </span>
+          </div>
+        )}
 
         {/* Sunday Delivery Closure Notice - Compact Single Line */}
         {new Date().getDay() === 0 && (

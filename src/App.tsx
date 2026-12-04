@@ -1195,14 +1195,22 @@ export function AppContent() {
                     regionalFocus: 'Atlantic Canada (Dartmouth, Tantallon, Halifax, PEI)',
                     primaryColor: 'blue'
                   };
+                  const emailLower = (user.email || '').toLowerCase();
+                  const isSuperAdmin =
+                    user.role === 'SUPER_ADMIN' ||
+                    user.role === 'Super_Admin' ||
+                    user.role === 'super_admin' ||
+                    emailLower === 'superadmin@prospaces.com' ||
+                    emailLower === 'george.campbell@prospaces.com' ||
+                    emailLower === 'geocam55@gmail.com';
                   const activeUser = {
                     id: user.id || "USR-57008",
-                    name: user.full_name || user.name || (user.email ? user.email.split('@')[0] : "George Campbell"),
-                    email: user.email || "george.campbell@ronaatlantic.ca",
-                    role: ((user.role === 'SUPER_ADMIN' || user.role === 'Super_Admin' || user.role === 'super_admin' || user.email === 'superadmin@prospaces.com') && !user.email?.toLowerCase().includes('george.campbell'))
+                    name: user.full_name || user.name || (user.email ? user.email.split('@')[0] : "Admin"),
+                    email: user.email || "",
+                    role: isSuperAdmin
                       ? "SUPER_ADMIN"
-                      : ((user.role === 'admin' || user.role === 'Admin' || user.email?.toLowerCase().includes('george.campbell')) ? "Admin" : (user.role || "User")),
-                    phone: user.phone || "(902) 555-0199",
+                      : ((user.role === 'admin' || user.role === 'Admin') ? "Admin" : (user.role || "User")),
+                    phone: user.phone || "",
                     status: "Active",
                     associatedStoreId: "DC-WINAMILL"
                   };

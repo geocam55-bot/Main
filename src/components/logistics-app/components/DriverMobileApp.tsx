@@ -49,6 +49,7 @@ import { getGpsForLocation, sanitizeGpsCoordinates, getTruckCoords, getBranchCoo
 import { getTruckSpecs, FLEET_COMPLETE_TRUCKS } from '../truckSpecs';
 import { saveDeliveryDirect } from '../lib/supabaseClient';
 import { isDeliveryValidForDriverPortal } from '../lib/schedulingUtils';
+import { getServerHeaders } from '../../../utils/server-headers';
 
 interface DriverMobileAppProps {
   deliveries: DeliveryRecord[];
@@ -260,7 +261,12 @@ export default function DriverMobileApp({
       // 1. Fetch live telemetry from Fleet Complete GPS API
       let liveGpsVehicles: any[] = [];
       try {
-        const telematicsRes = await fetch('/api/vehicles');
+        const headers = await getServerHeaders().catch(() => ({}));
+        const tenantParam = currentTenant?.id ? `?tenantId=${encodeURIComponent(currentTenant.id)}` : '';
+        const telematicsRes = await fetch(`/api/vehicles${tenantParam}`, {
+          headers,
+          credentials: 'same-origin',
+        });
         if (telematicsRes.ok) {
           const telematicsJson = await telematicsRes.json();
           if (telematicsJson.vehicles && telematicsJson.vehicles.length > 0) {

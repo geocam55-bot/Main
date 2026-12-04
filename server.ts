@@ -3261,6 +3261,33 @@ Return structured results in required JSON format.`;
       appTokensToCheck.push(cookieSession);
     }
 
+    const candidateTokens = [
+      xUserToken,
+      bearerAuth && bearerAuth !== publicAnonKey ? bearerAuth : ''
+    ]
+      .map((t) => String(t || '').trim())
+      .filter((t) => t.split('.').length === 3 && !t.startsWith('admin-fallback-token-') && !t.startsWith('hs1.'));
+
+    const hasServiceRoleKey = Boolean(
+      (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '').trim()
+    );
+
+    const resolveOptionalUserScopedDb = async () => {
+      if (hasServiceRoleKey || candidateTokens.length === 0) return adminSb;
+      for (const tok of candidateTokens) {
+        try {
+          const { data: uData, error: uErr } = await adminSb.auth.getUser(tok);
+          if (!uErr && uData?.user) {
+            return createClient(supabaseUrl, publicAnonKey, {
+              global: { headers: { Authorization: `Bearer ${tok}` } },
+              auth: { persistSession: false },
+            });
+          }
+        } catch {}
+      }
+      return adminSb;
+    };
+
     for (const candidateAppToken of appTokensToCheck) {
       const claims = verifyAppSessionToken(candidateAppToken);
       if (claims && claims.sub) {
@@ -3269,26 +3296,26 @@ Return structured results in required JSON format.`;
           String(claims.email || ''),
           String(claims.organizationId || '')
         );
+        const scopedDb = await resolveOptionalUserScopedDb();
         return {
           error: null,
           status: 200,
           userId: String(claims.sub),
           ...flags,
-          dbClient: adminSb,
+          dbClient: scopedDb,
         };
       }
     }
 
-    const candidateTokens = [
-      xUserToken,
-      bearerAuth && bearerAuth !== publicAnonKey ? bearerAuth : ''
-    ]
-      .map((t) => String(t || '').trim())
-      .filter((t) => t.split('.').length === 3 && !t.startsWith('admin-fallback-token-') && !t.startsWith('hs1.'));
-
     for (const token of candidateTokens) {
       const { data: authData, error: authErr } = await adminSb.auth.getUser(token);
       if (authErr || !authData?.user) continue;
+
+      const userScopedClient = createClient(supabaseUrl, publicAnonKey, {
+        global: { headers: { Authorization: `Bearer ${token}` } },
+        auth: { persistSession: false },
+      });
+      const callerDb = hasServiceRoleKey ? adminSb : userScopedClient;
 
       const userEmail = String(authData.user.email || '').toLowerCase().trim();
       let userRole = String(authData.user.user_metadata?.role || '');
@@ -3297,13 +3324,13 @@ Return structured results in required JSON format.`;
         : (authData.user.user_metadata?.organizationId ? String(authData.user.user_metadata.organizationId) : '');
 
       try {
-        const { data: profileById } = await adminSb
+        const { data: profileById } = await callerDb
           .from('profiles')
           .select('role, organization_id')
           .eq('id', authData.user.id)
           .maybeSingle();
         const profile = profileById || (userEmail
-          ? (await adminSb
+          ? (await callerDb
               .from('profiles')
               .select('role, organization_id')
               .ilike('email', userEmail)
@@ -3322,7 +3349,7 @@ Return structured results in required JSON format.`;
         status: 200,
         userId: authData.user.id,
         ...flags,
-        dbClient: adminSb,
+        dbClient: callerDb,
       };
     }
 
@@ -3407,8 +3434,13 @@ Return structured results in required JSON format.`;
           .from('app_env_vars')
           .delete()
           .eq('key', cleanKey);
+        let kvDeleted = false;
         try {
-          await auth.dbClient!.from('kv_store_8405be07').delete().eq('key', `system_env_var:${cleanKey}`);
+          const { error: kvDelErr } = await auth.dbClient!
+            .from('kv_store_8405be07')
+            .delete()
+            .eq('key', `system_env_var:${cleanKey}`);
+          if (!kvDelErr) kvDeleted = true;
         } catch {}
         if (error && isMissingTableError(error)) {
           const { error: settingsErr } = await auth.dbClient!
@@ -3421,7 +3453,7 @@ Return structured results in required JSON format.`;
             return res.json({ success: true, message: `Deleted ${cleanKey} from system_settings` });
           }
         }
-        if (error) {
+        if (error && !kvDeleted) {
           return res.status(500).json({ success: false, error: error.message });
         }
         invalidateSystemVariablesCache();
@@ -3513,16 +3545,23 @@ Return structured results in required JSON format.`;
           }
         }
 
-        if (error) {
+        let kvSaved = false;
+        try {
+          const { error: kvErr } = await auth.dbClient!
+            .from('kv_store_8405be07')
+            .upsert({ key: `system_env_var:${cleanKey}`, value: upsertRow }, { onConflict: 'key' });
+          if (!kvErr) kvSaved = true;
+        } catch {}
+
+        if (error && !kvSaved) {
           console.error('[Server /api/secure-env/save] App save error:', error);
           return res.status(500).json({ success: false, error: error.message });
         }
-        try {
-          await auth.dbClient!
-            .from('kv_store_8405be07')
-            .upsert({ key: `system_env_var:${cleanKey}`, value: upsertRow }, { onConflict: 'key' });
-        } catch {}
-        return res.json({ success: true, message: `Saved ${cleanKey} to app_env_vars` });
+        return res.json({
+          success: true,
+          source: error ? 'kv_store_8405be07' : 'app_env_vars',
+          message: error ? `Saved ${cleanKey} to kv_store fallback` : `Saved ${cleanKey} to app_env_vars`
+        });
       }
     } catch (err: any) {
       console.error('[Server /api/secure-env/save] Exception:', err);
@@ -3635,30 +3674,95 @@ Return structured results in required JSON format.`;
             return res.json({ success: true, vars: mapped });
           }
         }
-        if (error) {
-          return res.status(500).json({ success: false, error: error.message, vars: [] });
-        }
-        const visibleVars = (data || []).filter((r: any) => !String(r?.key || '').startsWith('__'));
 
-        // Merge kv_store system_env_var items if missing
+        const byKey = new Map<string, any>();
+        const tsMs = (v: any) => {
+          const ms = v?.updated_at ? Date.parse(String(v.updated_at)) : 0;
+          return Number.isFinite(ms) ? ms : 0;
+        };
+        const putVar = (row: any) => {
+          if (!row || !row.key || String(row.key).startsWith('__')) return;
+          const prev = byKey.get(row.key);
+          if (!prev || tsMs(row) >= tsMs(prev)) {
+            byKey.set(row.key, row);
+          }
+        };
+
+        const appKeys = new Set<string>();
+        const hasVisibleAppVars = !error && Array.isArray(data) && data.some((r: any) => !String(r?.key || '').startsWith('__'));
+        if (!error && Array.isArray(data)) {
+          for (const row of data) {
+            if (row?.key) appKeys.add(String(row.key).trim().toUpperCase());
+            putVar(row);
+          }
+        }
+
+        // Sync/fallback kv_store_8405be07 without resurrecting keys deleted from app_env_vars
+        let kvOk = false;
+        const kvByKey = new Map<string, any>();
         try {
-          const { data: kvData } = await auth.dbClient!
+          const { data: kvData, error: kvErr } = await auth.dbClient!
             .from('kv_store_8405be07')
             .select('key, value')
             .like('key', 'system_env_var:%');
-          if (Array.isArray(kvData) && kvData.length > 0) {
-            const existingKeys = new Set(visibleVars.map((v: any) => v.key));
+          if (!kvErr && Array.isArray(kvData)) {
+            kvOk = true;
             for (const row of kvData) {
               const v = row?.value;
-              if (v && typeof v === 'object' && v.key && !existingKeys.has(v.key) && !String(v.key).startsWith('__')) {
-                visibleVars.push(v);
-                existingKeys.add(v.key);
+              if (v && typeof v === 'object' && v.key) {
+                const normKey = String(v.key).trim().toUpperCase();
+                kvByKey.set(v.key, v);
+                if (!hasVisibleAppVars) {
+                  putVar(v);
+                } else if (!normKey.startsWith('__') && !appKeys.has(normKey)) {
+                  auth.dbClient!
+                    .from('kv_store_8405be07')
+                    .delete()
+                    .eq('key', row.key)
+                    .then(() => {})
+                    .catch(() => {});
+                } else if (appKeys.has(normKey)) {
+                  putVar(v);
+                }
               }
             }
-            visibleVars.sort((a: any, b: any) => String(a.key).localeCompare(String(b.key)));
           }
         } catch {}
 
+        // If app_env_vars holds newer entries than kv_store_8405be07, mirror them back into kv_store_8405be07
+        if (!error && Array.isArray(data) && data.length > 0) {
+          for (const row of data) {
+            if (!row || !row.key || String(row.key).startsWith('__')) continue;
+            const kvRow = kvByKey.get(row.key);
+            if (!kvRow || tsMs(row) > tsMs(kvRow) || String(kvRow.value ?? '') !== String(row.value ?? '')) {
+              if (tsMs(row) >= tsMs(kvRow)) {
+                syncRuntimeEnvIfNeeded(row.key, row.value);
+                auth.dbClient!
+                  .from('kv_store_8405be07')
+                  .upsert({
+                    key: `system_env_var:${row.key}`,
+                    value: {
+                      key: row.key,
+                      value: row.value,
+                      description: row.description || null,
+                      updated_at: row.updated_at || new Date().toISOString(),
+                    },
+                  })
+                  .then(() => {})
+                  .catch(() => {});
+              }
+            }
+          }
+        }
+
+        if (error && !kvOk) {
+          return res.status(500).json({ success: false, error: error.message, vars: [] });
+        }
+
+        const visibleVars = Array.from(byKey.values()).sort((a: any, b: any) =>
+          String(a.key).localeCompare(String(b.key))
+        );
+        loadSystemVariables({ req, forceRefresh: true }).catch(() => {});
         return res.json({ success: true, vars: visibleVars });
       }
     } catch (err: any) {
@@ -5782,7 +5886,6 @@ self.addEventListener('activate', (event) => {
     if (!isVerifiedAdmin && userEmail && isDiagAdminRole(bodyData.role)) {
       const normalizedEmail = userEmail.toLowerCase();
       const knownAdminEmails = new Set([
-        'george.campbell@ronaatlantic.ca',
         'george.campbell@ronadartmouth.ca',
         'george.campbell@prospaces.com',
         'superadmin@prospaces.com',
@@ -6743,16 +6846,43 @@ self.addEventListener('activate', (event) => {
       ]);
 
       if (scope === 'system') {
-        const { data: envData } = await auth.dbClient!.from('app_env_vars').select('key, value');
-        if (Array.isArray(envData)) {
+        const merged = new Map<string, { value: string; updated_at?: string }>();
+        const tsMs = (ts: any) => {
+          const ms = ts ? Date.parse(String(ts)) : 0;
+          return Number.isFinite(ms) ? ms : 0;
+        };
+        const putEntry = (k: any, v: any, updatedAt?: any) => {
+          const key = String(k || '').trim();
+          if (!key || key.startsWith('__')) return;
+          const prev = merged.get(key);
+          if (!prev || tsMs(updatedAt) >= tsMs(prev.updated_at)) {
+            merged.set(key, { value: String(v || ''), updated_at: updatedAt });
+          }
+        };
+        const { data: envData, error: envErr } = await auth.dbClient!.from('app_env_vars').select('key, value, updated_at');
+        const hasVisibleEnvData = !envErr && Array.isArray(envData) && envData.some((r: any) => !String(r?.key || '').startsWith('__'));
+        if (hasVisibleEnvData && Array.isArray(envData)) {
           for (const row of envData) {
-            if (row.key && !String(row.key).startsWith('__')) {
-              if (SECRET_KEY_NAMES.has(row.key)) {
-                if (row.value) configuredSecrets.push(row.key);
-              } else {
-                values[row.key] = row.value || '';
+            putEntry(row.key, row.value, row.updated_at);
+          }
+        } else {
+          try {
+            const { data: kvData } = await auth.dbClient!.from('kv_store_8405be07').select('key, value').like('key', 'system_env_var:%');
+            if (Array.isArray(kvData)) {
+              for (const row of kvData) {
+                const obj = row?.value;
+                if (obj && typeof obj === 'object' && obj.key) {
+                  putEntry(obj.key, obj.value, obj.updated_at);
+                }
               }
             }
+          } catch {}
+        }
+        for (const [k, entry] of merged.entries()) {
+          if (SECRET_KEY_NAMES.has(k)) {
+            if (entry.value) configuredSecrets.push(k);
+          } else {
+            values[k] = entry.value || '';
           }
         }
       } else {
@@ -6790,35 +6920,44 @@ self.addEventListener('activate', (event) => {
         if (Array.isArray(clearKeys)) {
           for (const key of clearKeys) {
             await auth.dbClient!.from('app_env_vars').delete().eq('key', key);
+            try {
+              await auth.dbClient!.from('kv_store_8405be07').delete().eq('key', `system_env_var:${key}`);
+            } catch {}
+            syncRuntimeEnvIfNeeded(key, '');
           }
         }
         if (values && typeof values === 'object') {
           for (const [key, val] of Object.entries(values)) {
             if (val) {
-              const row = { key, value: String(val), updated_at: nowIso };
+              const row = { key, value: String(val).trim(), updated_at: nowIso };
               await auth.dbClient!.from('app_env_vars').upsert(row, { onConflict: 'key' });
-              if (key.includes('SMTP')) process.env[key] = String(val);
+              syncRuntimeEnvIfNeeded(key, row.value);
               try {
                 await auth.dbClient!.from('kv_store_8405be07').upsert({ key: `system_env_var:${key}`, value: row }, { onConflict: 'key' });
               } catch {}
             }
           }
         }
+        invalidateSystemVariablesCache();
         return res.json({ success: true });
       } else {
         const orgId = auth.organizationId!;
         if (Array.isArray(clearKeys)) {
           for (const key of clearKeys) {
             await auth.dbClient!.from('tenant_env_vars').delete().eq('organization_id', orgId).eq('key', key);
+            syncRuntimeEnvIfNeeded(key, '');
           }
         }
         if (values && typeof values === 'object') {
           for (const [key, val] of Object.entries(values)) {
             if (val) {
-              await auth.dbClient!.from('tenant_env_vars').upsert({ organization_id: orgId, key, value: String(val), updated_at: nowIso }, { onConflict: 'organization_id,key' });
+              const cleanVal = String(val).trim();
+              await auth.dbClient!.from('tenant_env_vars').upsert({ organization_id: orgId, key, value: cleanVal, updated_at: nowIso }, { onConflict: 'organization_id,key' });
+              syncRuntimeEnvIfNeeded(key, cleanVal);
             }
           }
         }
+        invalidateSystemVariablesCache();
         return res.json({ success: true });
       }
     } catch (err: any) {
