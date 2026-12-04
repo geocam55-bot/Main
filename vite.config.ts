@@ -71,7 +71,6 @@
       extensions: ['.js', '.jsx', '.ts', '.tsx', '.json'],
       alias: {
         'sonner@2.0.3': 'sonner',
-        'react-hook-form@7.55.0': 'react-hook-form',
         'figma:asset/f99d25ddb222762681abcb651c10ad4a23a854fb.png': path.resolve(__dirname, './src/assets/logo.png'),
         'figma:asset/09aa6b9a364cd19b8e73e23401db6a6a0b182a0e.png': path.resolve(__dirname, './src/assets/logo.png'),
         '@supabase/supabase-js@2': '@supabase/supabase-js',
@@ -95,6 +94,22 @@
           it: path.resolve(__dirname, 'it.html'),
           logistics: path.resolve(__dirname, 'logistics.html'),
         },
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/react-router/')) return 'vendor-react';
+            if (id.includes('@supabase/')) return 'vendor-supabase';
+            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
+            if (id.includes('@vis.gl/react-google-maps')) return 'vendor-maps';
+            if (id.includes('jspdf') || id.includes('html2canvas')) return 'vendor-pdf';
+            if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
+            if (id.includes('tesseract.js')) return 'vendor-ocr';
+            if (id.includes('/xlsx/')) return 'vendor-xlsx';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('/motion/')) return 'vendor-motion';
+            return undefined;
+          },
+        },
       },
     },
     server: {
@@ -102,7 +117,20 @@
       host: '0.0.0.0',
       hmr: false,
       watch: {
-        ignored: ['**/pricing-agent-status.json', '**/pricing-agent-diagnostic.log', '**/*.log'],
+        ignored: [
+          '**/pricing-agent-status.json',
+          '**/pricing-agent-diagnostic.log',
+          '**/api_connections.json',
+          '**/ocr_templates*.json',
+          '**/dist/**',
+          '**/data/**',
+          '**/logs/**',
+          '**/uploads/**',
+          '**/upload/**',
+          '**/local_drive/**',
+          '**/onedrive/**',
+          '**/*.log',
+        ],
       },
       proxy: {
         '/api': {

@@ -2,10 +2,12 @@ import {
   applySecureEnvCorsAndMethodGuard,
   authenticateSecureEnvCaller,
   authorizeScopeAccess,
+  invalidateSystemVariablesCache,
   isMissingTableError,
   normalizeEnvKey,
   normalizeEnvScope,
   parseJsonBody,
+  syncRuntimeEnvIfNeeded,
 } from '../_lib/secureEnvHelper.js';
 
 export default async function handler(req, res) {
@@ -51,6 +53,8 @@ export default async function handler(req, res) {
           .eq('organization_id', orgId)
           .eq('setting_key', cleanKey);
         if (!settingsErr) {
+          invalidateSystemVariablesCache();
+          syncRuntimeEnvIfNeeded(cleanKey, '');
           return res.status(200).json({
             success: true,
             message: `Deleted ${cleanKey} from tenant_settings`,
@@ -61,6 +65,8 @@ export default async function handler(req, res) {
       if (error) {
         return res.status(500).json({ success: false, error: error.message || 'Failed to delete tenant variable.' });
       }
+      invalidateSystemVariablesCache();
+      syncRuntimeEnvIfNeeded(cleanKey, '');
       return res.status(200).json({
         success: true,
         message: `Deleted ${cleanKey} from tenant_env_vars`,
@@ -69,12 +75,18 @@ export default async function handler(req, res) {
 
     const { error } = await client.from('app_env_vars').delete().eq('key', cleanKey);
 
+    try {
+      await client.from('kv_store_8405be07').delete().eq('key', `system_env_var:${cleanKey}`);
+    } catch {}
+
     if (error && isMissingTableError(error)) {
       const { error: settingsErr } = await client
         .from('system_settings')
         .delete()
         .eq('setting_key', cleanKey);
       if (!settingsErr) {
+        invalidateSystemVariablesCache();
+        syncRuntimeEnvIfNeeded(cleanKey, '');
         return res.status(200).json({
           success: true,
           message: `Deleted ${cleanKey} from system_settings`,
@@ -86,6 +98,8 @@ export default async function handler(req, res) {
       return res.status(500).json({ success: false, error: error.message || 'Failed to delete system variable.' });
     }
 
+    invalidateSystemVariablesCache();
+    syncRuntimeEnvIfNeeded(cleanKey, '');
     return res.status(200).json({
       success: true,
       message: `Deleted ${cleanKey} from app_env_vars`,

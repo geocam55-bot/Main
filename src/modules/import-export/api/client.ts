@@ -12,6 +12,3 @@ export async function uploadFile(file: File): Promise<{ fileId: string; original
 	if (!res.ok) throw new Error('File upload failed');
 	return await res.json();
 }
-
-// The rest of the API (mapping, validation, importJob, status) can still use mockServer for now
-export * from './mockServer';

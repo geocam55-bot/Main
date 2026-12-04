@@ -54,6 +54,8 @@ export function useTelematics({
 
   const vehiclesRef = useRef<VehicleRecord[]>([]);
   vehiclesRef.current = vehicles;
+  const onVehicleUpdateRef = useRef(onVehicleUpdate);
+  onVehicleUpdateRef.current = onVehicleUpdate;
 
   // Fetch telemetry from internal REST endpoint
   const fetchTelematics = useCallback(async () => {
@@ -239,7 +241,7 @@ export function useTelematics({
 
         setLastUpdated(new Date());
         setError(null);
-        onVehicleUpdate?.(normalizedVehicles);
+        onVehicleUpdateRef.current?.(normalizedVehicles);
       } else if (responseVehicles.length === 0 && vehiclesRef.current.length > 0) {
         // Retain existing fleet state so screen never wipes blank during transient network blips
         setLastUpdated(new Date());
@@ -252,7 +254,7 @@ export function useTelematics({
     } finally {
       setIsLoading(false);
     }
-  }, [statusFilter, searchQuery, onVehicleUpdate]);
+  }, [statusFilter, searchQuery, tenantId]);
 
   // Initial fetch
   useEffect(() => {

@@ -31,7 +31,7 @@ export default function UsersSetup({
   const [userPhone, setUserPhone] = useState('');
   const [driverLicenseExpire, setDriverLicenseExpire] = useState('');
   const [associatedStoreId, setAssociatedStoreId] = useState('');
-  const [userPassword, setUserPassword] = useState('ProSpaces2026!');
+  const [userPassword, setUserPassword] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<{ id: string, name: string } | null>(null);
 
@@ -74,7 +74,7 @@ export default function UsersSetup({
     setUserPhone('');
     setDriverLicenseExpire('');
     setAssociatedStoreId(branches[0]?.id || '');
-    setUserPassword('ProSpaces2026!');
+    setUserPassword('');
     setEmployeeNumber('');
     setUsername('');
     setMobilePhone('');
@@ -135,7 +135,7 @@ export default function UsersSetup({
       phone: userPhone.trim() || undefined,
       driverLicenseExpire: driverLicenseExpire || undefined,
       associatedStoreId: associatedStoreId || undefined,
-      password: userPassword || 'ProSpaces2026!',
+      password: userPassword.trim() || undefined,
       
       // Expanded fields
       employeeNumber: employeeNumber.trim() || undefined,
@@ -171,7 +171,7 @@ export default function UsersSetup({
     setUserEmail('');
     setUserPhone('');
     setDriverLicenseExpire('');
-    setUserPassword('ProSpaces2026!');
+    setUserPassword('');
     setEmployeeNumber('');
     setUsername('');
     setMobilePhone('');
@@ -381,9 +381,9 @@ export default function UsersSetup({
                 <div>
                   <label className="text-xs font-semibold text-gray-700 block mb-1">Account Login Password</label>
                   <input
-                    type="text"
-                    required
-                    placeholder="Enter login password (e.g. ProSpaces2026!)"
+                    type="password"
+                    required={!editingUserId}
+                    placeholder={editingUserId ? 'Leave blank to keep existing password' : 'Enter login password (min 8 characters)'}
                     value={userPassword}
                     onChange={(e) => setUserPassword(e.target.value)}
                     className="w-full border bg-white border-slate-200 px-3 py-1.5 rounded text-xs text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -654,7 +654,7 @@ export default function UsersSetup({
                         {!readOnly && (
                           <div className="flex items-center space-x-2 text-slate-600">
                             <Shield className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                            <span>Passcode: <strong className="font-mono bg-amber-50 text-amber-900 px-1.5 py-0.5 rounded text-[10px]">{user.password || 'ProSpaces2026!'}</strong></span>
+                            <span>Password: <strong className="font-mono bg-amber-50 text-amber-900 px-1.5 py-0.5 rounded text-[10px]">{user.password ? '•••••••• (Configured)' : 'Managed by System'}</strong></span>
                           </div>
                         )}
                         {user.driverLicenseNumber && (

@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { loadSystemVariables } from '../../_lib/secureEnvHelper.js';
 
 export default async function handler(req, res) {
   // Set CORS headers
@@ -86,15 +87,33 @@ export default async function handler(req, res) {
     const facilityDisplay = originBranchName || "";
     const ticketRef = deliveryId || trackingNumToUse;
 
-    // SMTP Configuration
-    let smtpHost = (process.env.SMTP_HOST || "smtp.ionos.com").trim();
-    const smtpUser = (process.env.SMTP_USER || "support@prospacescrm.ca").trim();
-    const smtpPass = (process.env.SMTP_PASS || "tV3p&HP#1!!1234").trim();
-    let smtpPort = parseInt((process.env.SMTP_PORT || "587").trim(), 10);
-    const senderAddress = (process.env.SMTP_FROM || smtpUser || "support@prospacescrm.ca").replace(/.*<([^>]+)>.*/, '$1').trim();
+    // SMTP Configuration resolved from Settings > System Variables
+    const sysVars = await loadSystemVariables({ organizationId: tenantId || '', req });
+    const pickSmtp = (...keys) => {
+      for (const k of keys) {
+        const val = String(sysVars[k] ?? process.env[k] ?? '').trim();
+        if (val) return val;
+      }
+      return '';
+    };
 
-    if (smtpHost.toLowerCase().includes("ionos")) {
-      smtpHost = "smtp.ionos.com";
+    let smtpHost = pickSmtp('SMTP_HOST', 'SYSTEM_SMTP_HOST');
+    const smtpUser = pickSmtp('SMTP_USER', 'SMTP_USERNAME', 'SYSTEM_SMTP_USER', 'SYSTEM_SMTP_USERNAME', 'SMTP_EMAIL', 'SYSTEM_SMTP_EMAIL');
+    const smtpPass = pickSmtp('SMTP_PASS', 'SMTP_PASSWORD', 'SYSTEM_SMTP_PASS', 'SYSTEM_SMTP_PASSWORD');
+    let smtpPort = parseInt(pickSmtp('SMTP_PORT', 'SYSTEM_SMTP_PORT') || '587', 10) || 587;
+    const smtpEmail = pickSmtp('SMTP_EMAIL', 'SYSTEM_SMTP_EMAIL') || smtpUser;
+    const rawFrom = pickSmtp('SMTP_FROM', 'SMTP_FROM_EMAIL', 'SYSTEM_SMTP_FROM', 'SYSTEM_SMTP_FROM_EMAIL');
+    const senderAddress = (rawFrom || smtpEmail || smtpUser).replace(/.*<([^>]+)>.*/, '$1').trim();
+
+    if (smtpHost && smtpHost.toLowerCase().includes('ionos')) {
+      smtpHost = 'smtp.ionos.com';
+    }
+
+    if (!smtpHost || !smtpUser || !smtpPass) {
+      return res.status(400).json({
+        success: false,
+        error: 'SMTP is not configured. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS (or SYSTEM_SMTP_*) in Settings > System Variables.'
+      });
     }
 
     // Clean, high-deliverability subject line that avoids spam filter traps
@@ -193,9 +212,7 @@ export default async function handler(req, res) {
 
     const emailText = `Hello ${customerName || 'Valued Customer'},\n\nYour order #${ticketRef} has been scheduled and processed by the ${cleanName} Shipping Department.\n\nTracking Number: ${trackingNumToUse}\nStatus: ${status || 'IN TRANSIT'}\n${destinationAddress ? `Delivery Address: ${destinationAddress}\n` : ''}\nTrack your live delivery:\n${trackingLink}\n\n${cleanName} Shipping Department`;
 
-    // Deliverability optimized From header:
-    // Format: "Company Shipping Department" <support@prospacescrm.ca>
-    const fromHeader = `"${departmentName}" <${senderAddress}>`;
+    const fromHeader = senderAddress ? `"${departmentName}" <${senderAddress}>` : undefined;
 
     // Attempt delivery with resilient port fallback (try 587 STARTTLS, then fallback to 465 SSL)
     const portsToTry = smtpPort === 465 ? [465, 587] : [587, 465];

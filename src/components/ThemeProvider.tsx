@@ -553,7 +553,7 @@ export function useTheme() {
     // Return a safe fallback instead of throwing so hot-reload and
     // component-tree race conditions don't crash the app.
     // Only warn in development mode to avoid console spam
-    if (process.env.NODE_ENV === 'development') {
+    if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'development') {
       // useTheme called outside ThemeProvider – using fallback theme
     }
     return fallbackContext;

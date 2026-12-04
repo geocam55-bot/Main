@@ -1219,17 +1219,17 @@ export default function ScanStation({ deliveries, onAddOrUpdateDelivery, onDelet
               />
             </div>
 
-            {/* Simulated Handheld Gun Trigger Simulator */}
+            {/* Quick Delivery Barcode Trigger */}
             <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 text-left space-y-3">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest font-mono block">
-                🔫 Gun Trigger Simulator (Testing Desk)
+                Quick Delivery Scan Select
               </span>
               <p className="text-xs text-slate-500 leading-normal">
-                No physical scanner wedge plugged in? Pull the virtual trigger below to instantly emulate scanning a transit routing card.
+                No physical scanner wedge plugged in? Select an active order below to process its transit routing card.
               </p>
               
               <div className="space-y-1.5">
-                <span className="text-[10px] font-bold text-slate-600 block">Select barcode to trigger scan:</span>
+                <span className="text-[10px] font-bold text-slate-600 block">Select queued delivery:</span>
                 <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto pr-1">
                   {deliveries.length > 0 ? (
                     deliveries.map(r => (
@@ -1253,13 +1253,9 @@ export default function ScanStation({ deliveries, onAddOrUpdateDelivery, onDelet
                       </button>
                     ))
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => triggerSimulatedHandheldScan("BARCODE-200923011")}
-                      className="w-full text-left p-3 border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50 rounded-xl text-xs text-slate-600 transition-all font-mono text-center font-bold"
-                    >
-                      Emulate Scan (New Delivery Plan Draft)
-                    </button>
+                    <div className="w-full p-3 border border-slate-200 rounded-xl text-xs text-slate-500 text-center">
+                      No queued deliveries available to scan.
+                    </div>
                   )}
                 </div>
               </div>

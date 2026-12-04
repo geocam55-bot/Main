@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import { APIProvider, Map, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
+import { APIProvider, Map, useMap } from '@vis.gl/react-google-maps';
+import FleetMapMarker from './FleetMapMarker';
 import { Truck as TruckIcon, MapPin, Check, Navigation2, Layers, AlertTriangle, Key, ZoomIn, ZoomOut, LocateFixed, RefreshCw, X, ArrowRight, CornerUpRight, Compass, ShieldCheck } from 'lucide-react';
 import { TeardropTruckMarker } from './TeardropTruckMarker';
 import { DeliveryStatus } from '../types';
@@ -48,14 +49,16 @@ export interface RouteStats {
 const runtimeEnv = (import.meta as any).env || {};
 declare const __GOOGLE_MAPS_PLATFORM_KEY__: string | undefined;
 
+const processEnv = typeof process !== 'undefined' && process.env ? process.env : ({} as Record<string, string | undefined>);
+
 const API_KEY_STATIC =
   (typeof __GOOGLE_MAPS_PLATFORM_KEY__ !== 'undefined' && __GOOGLE_MAPS_PLATFORM_KEY__) ||
-  process.env.GOOGLE_MAPS_PLATFORM_KEY ||
-  process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
+  processEnv.GOOGLE_MAPS_PLATFORM_KEY ||
+  processEnv.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
   runtimeEnv.GOOGLE_MAPS_PLATFORM_KEY ||
   runtimeEnv.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
   runtimeEnv.VITE_GOOGLE_MAPS_API_KEY ||
-  process.env.GOOGLE_MAPS_API_KEY ||
+  processEnv.GOOGLE_MAPS_API_KEY ||
   '';
 
 // Default Home Depot / Burnside Coordinates fallback
@@ -932,6 +935,7 @@ export default function DriverRouteMap({
   const [mapTypeId, setMapTypeId] = useState<string>('roadmap');
   const [manualKeyInput, setManualKeyInput] = useState<string>('');
   const [showKeyInputModal, setShowKeyInputModal] = useState<boolean>(false);
+  const [mapId, setMapId] = useState<string>(runtimeEnv.VITE_GOOGLE_MAPS_MAP_ID || '');
   const [viewMode, setViewMode] = useState<'follow-truck' | 'overview'>('overview');
   const [routeStats, setRouteStats] = useState<RouteStats | null>(null);
 
@@ -942,7 +946,7 @@ export default function DriverRouteMap({
     }
   }, [isLiveGpsActive]);
 
-  // Fallback key discovery & API endpoint lookup from tenant defaults
+  // Fallback key discovery & API endpoint lookup from Settings > System Variables
   useEffect(() => {
     const activeTenant = typeof window !== 'undefined' ? localStorage.getItem('prospaces_active_tenant') : null;
     const tenantId = activeTenant ? (JSON.parse(activeTenant).id || '') : '';
@@ -951,6 +955,9 @@ export default function DriverRouteMap({
     fetch(url)
       .then(res => res.json())
       .then(data => {
+        if (data?.mapId && String(data.mapId).trim()) {
+          setMapId(String(data.mapId).trim());
+        }
         if (data?.key && data.key !== 'YOUR_API_KEY' && data.key.trim().length > 5) {
           const cleanKey = data.key.trim();
           setApiKey(cleanKey);
@@ -1142,9 +1149,10 @@ export default function DriverRouteMap({
           <div className="relative w-full h-full min-h-[220px] bg-slate-950 overflow-hidden">
             {/* Google Map View */}
             <Map
+              key={mapId || 'standard-map'}
               defaultCenter={defaultCenter}
               defaultZoom={13}
-              mapId="DEMO_MAP_ID"
+              mapId={mapId || undefined}
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
               gestureHandling="greedy"
               disableDefaultUI={true}
@@ -1171,7 +1179,7 @@ export default function DriverRouteMap({
                 const isAdditionalStop = stop.stopType === 'additional_stop';
 
                 return (
-                  <AdvancedMarker
+                  <FleetMapMarker
                     key={stop.id}
                     position={{ lat: stop.lat, lng: stop.lng }}
                     title={`${stop.stopNumber}. ${stop.customerName} (${stop.address})`}
@@ -1205,13 +1213,13 @@ export default function DriverRouteMap({
                         {isAdditionalStop ? `Stop ${stop.stopNumber}: ${stop.reason || 'Pickup'}` : stop.customerName.split(' ')[0]}
                       </div>
                     </div>
-                  </AdvancedMarker>
+                  </FleetMapMarker>
                 );
               })}
 
               {/* Driver Truck Advanced Marker */}
               {truckLocation && (
-                <AdvancedMarker
+                <FleetMapMarker
                   position={truckLocation}
                   title={`Driver Truck: ${truckName}`}
                 >
@@ -1221,7 +1229,7 @@ export default function DriverRouteMap({
                     label={`You • Unit #${truckUnitNumber}`}
                     size="md"
                   />
-                </AdvancedMarker>
+                </FleetMapMarker>
               )}
             </Map>
 

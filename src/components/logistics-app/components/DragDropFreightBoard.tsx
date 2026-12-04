@@ -2548,23 +2548,19 @@ export default function DragDropFreightBoard({
                   className="w-full bg-white border border-slate-200 px-3 py-2 text-xs rounded-xl font-mono text-slate-800 focus:outline-none focus:border-blue-500 shadow-2xs"
                 />
 
-                {/* Quick Picker Preset Chips */}
+                {/* Clear Picker Action */}
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  <span className="text-[10px] text-slate-400 font-mono self-center mr-1">Quick Select:</span>
-                  {['Dave Miller', 'Sarah Jenkins', 'Mike Ross', 'Alex T.', 'Unassigned'].map((pName) => (
-                    <button
-                      key={pName}
-                      type="button"
-                      onClick={() => setAssignPrompt({ ...assignPrompt, picker: pName })}
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border cursor-pointer transition-colors ${
-                        assignPrompt.picker === pName
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-                      }`}
-                    >
-                      {pName}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setAssignPrompt({ ...assignPrompt, picker: 'Unassigned' })}
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border cursor-pointer transition-colors ${
+                      assignPrompt.picker === 'Unassigned'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                    }`}
+                  >
+                    Unassigned
+                  </button>
                 </div>
               </div>
             </div>

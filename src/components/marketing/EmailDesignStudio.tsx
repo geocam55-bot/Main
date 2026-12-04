@@ -147,43 +147,18 @@ const BRAND_PRESETS: BrandPreset[] = [
   { name: 'Evergreen Ops', primary: '#059669', accent: '#34d399', canvas: '#ecfdf5', text: '#052e16' },
 ];
 
-const SAMPLE_RECIPIENTS: RecipientProfile[] = [
-  {
-    id: 'r-1',
-    name: 'Amelia Stone',
-    firstName: 'Amelia',
-    email: 'amelia@northarc.io',
-    company: 'North Arc Design',
-    leadStatus: 'Hot',
-    lifetimeValue: 18400,
-    lastPurchase: 'Deck Upgrade Bundle',
-    favoriteCategory: 'Outdoor Living',
-    source: 'sample',
-  },
-  {
-    id: 'r-2',
-    name: 'Marcus Hill',
-    firstName: 'Marcus',
-    email: 'marcus@fieldline.co',
-    company: 'Fieldline Group',
-    leadStatus: 'Lead',
-    lifetimeValue: 6200,
-    lastPurchase: 'Spring Promo Consultation',
-    favoriteCategory: 'Project Planning',
-    source: 'sample',
-  },
-  {
-    id: 'r-3',
-    name: 'Priya Nair',
-    email: 'priya@arcwell.ca',
-    company: 'Arcwell Homes',
-    leadStatus: 'VIP',
-    lifetimeValue: 41250,
-    lastPurchase: 'Referral Rewards Campaign',
-    favoriteCategory: 'Brand Campaigns',
-    source: 'sample',
-  },
-];
+const EMPTY_RECIPIENT_CONTEXT: RecipientProfile = {
+  id: '',
+  name: 'No CRM Contact Selected',
+  firstName: 'Customer',
+  email: '',
+  company: '',
+  leadStatus: 'None',
+  lifetimeValue: 0,
+  lastPurchase: 'None',
+  favoriteCategory: 'General',
+  source: 'crm',
+};
 
 const QUICK_ADD_BLOCKS: Array<{
   type: BlockType;
@@ -346,7 +321,7 @@ function createDefaultDocument(): EmailDesignDocument {
     paletteLocked: true,
     viewport: 'desktop',
     surface: 'light',
-    previewRecipientId: SAMPLE_RECIPIENTS[0].id,
+    previewRecipientId: '',
     blocks: [
       createBlock('heading', preset),
       createBlock('text', preset),
@@ -498,7 +473,7 @@ export function EmailDesignStudio({ user }: EmailDesignStudioProps) {
   const toolsHotTimeoutRef = useRef<number | null>(null);
   const [document, setDocument] = useState<EmailDesignDocument>(createDefaultDocument);
   const [emailCampaigns, setEmailCampaigns] = useState<any[]>([]);
-  const [previewRecipients, setPreviewRecipients] = useState<RecipientProfile[]>(SAMPLE_RECIPIENTS);
+  const [previewRecipients, setPreviewRecipients] = useState<RecipientProfile[]>([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('new');
   const [selectedBlockId, setSelectedBlockId] = useState<string>('');
   const [libraryBlocks, setLibraryBlocks] = useState<DesignBlock[]>([]);
@@ -588,7 +563,9 @@ export function EmailDesignStudio({ user }: EmailDesignStudioProps) {
 
   const selectedBlock = document.blocks.find((block) => block.id === selectedBlockId) || null;
   const previewRecipient =
-    previewRecipients.find((recipient) => recipient.id === document.previewRecipientId) || previewRecipients[0];
+    previewRecipients.find((recipient) => recipient.id === document.previewRecipientId) ||
+    previewRecipients[0] ||
+    EMPTY_RECIPIENT_CONTEXT;
   const activePreset =
     BRAND_PRESETS.find((preset) => preset.name === document.brandPreset) || BRAND_PRESETS[0];
 
@@ -642,14 +619,10 @@ export function EmailDesignStudio({ user }: EmailDesignStudioProps) {
         .map(mapContactToRecipient)
         .filter((recipient): recipient is RecipientProfile => Boolean(recipient));
 
-      if (mapped.length > 0) {
-        setPreviewRecipients(mapped);
-      } else {
-        setPreviewRecipients(SAMPLE_RECIPIENTS);
-      }
+      setPreviewRecipients(mapped);
     } catch (_error) {
-      setPreviewRecipients(SAMPLE_RECIPIENTS);
-      toast.error('Could not load CRM contacts for preview, using sample contacts');
+      setPreviewRecipients([]);
+      toast.error('Could not load CRM contacts for preview');
     }
   }
 
@@ -1907,8 +1880,9 @@ export function EmailDesignStudio({ user }: EmailDesignStudioProps) {
                     <div>
                       <p className="font-medium text-emerald-950">Live CRM Context</p>
                       <p className="text-xs text-emerald-800">
-                        Previewing as {previewRecipient.name}
-                        {previewRecipient.source === 'crm' ? ' (from CRM contacts)' : ' (sample profile)'}
+                        {previewRecipient.id
+                          ? `Previewing as ${previewRecipient.name} (from CRM contacts)`
+                          : 'No CRM contacts loaded for preview'}
                       </p>
                     </div>
                     <Badge className="bg-emerald-100 text-emerald-700">{previewRecipient.leadStatus}</Badge>

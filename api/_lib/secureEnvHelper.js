@@ -52,26 +52,77 @@ function cleanEnv(val) {
     .replace(/^['"\s]+|['"\s]+$/g, '');
 }
 
-const FALLBACK_SUPABASE_SERVICE_ROLE_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVzb3JxbGR3cm9lY3l4dWNtdHV3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2MjY2MjY3OSwiZXhwIjoyMDc4MjM4Njc5fQ.0fLGibg1UUzrWOTIgyqzNBytMPlES9xP8AHXOWGHmnY';
+const DEFAULT_ORG_CANONICAL_ID = '34638283-7b3d-47e2-bec8-a9e600e28c4a';
+const SYSTEM_VARS_CACHE_TTL_MS = 30 * 1000;
+const systemVarsCache = new Map();
 
-export function getSupabaseEnv() {
+export function invalidateSystemVariablesCache() {
+  systemVarsCache.clear();
+}
+
+function getOrgIdCandidates(organizationId) {
+  const raw = cleanEnv(organizationId);
+  if (!raw) return [];
+  const lower = raw.toLowerCase();
+  if (
+    [
+      'rona_atlantic',
+      'org_001',
+      'default-org',
+      'default_org',
+      'rona-atlantic',
+      'rona atlantic',
+      'rona',
+      'default',
+      'prospaces',
+      'prospaces-dev',
+      'prospaces-prod',
+      'agfydicwfv8u0rqr5apc',
+    ].includes(lower)
+  ) {
+    return [DEFAULT_ORG_CANONICAL_ID, raw, 'rona_atlantic', 'org_001'].filter(
+      (v, idx, arr) => v && arr.indexOf(v) === idx
+    );
+  }
+  return [raw];
+}
+
+export function getSupabaseEnv(reqOrToken = null) {
   const supabaseUrl =
     cleanEnv(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL) || FALLBACK_SUPABASE_URL;
   const publicAnonKey =
     cleanEnv(
-      process.env.SUPABASE_URL ||
-        process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
         process.env.VITE_SUPABASE_ANON_KEY ||
         process.env.SUPABASE_PUBLISHABLE_KEY
     ) || FALLBACK_SUPABASE_ANON_KEY;
   const serviceRoleKey = cleanEnv(
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_SECRET_KEY ||
-      FALLBACK_SUPABASE_SERVICE_ROLE_KEY
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY
   );
   const hasServiceRole = Boolean(serviceRoleKey);
-  const adminClient = createClient(supabaseUrl, serviceRoleKey || publicAnonKey, {
+
+  let effectiveKey = serviceRoleKey || publicAnonKey;
+  let globalHeaders = undefined;
+  if (!hasServiceRole && reqOrToken) {
+    let bearer = '';
+    if (typeof reqOrToken === 'string') {
+      bearer = cleanEnv(reqOrToken.replace(/^Bearer\s+/i, ''));
+    } else if (reqOrToken && typeof reqOrToken === 'object' && reqOrToken.headers) {
+      const xTok = cleanEnv(reqOrToken.headers['x-user-token']);
+      const rawAuth = String(reqOrToken.headers.authorization || '');
+      const authTok = rawAuth.startsWith('Bearer ') ? cleanEnv(rawAuth.slice(7)) : '';
+      const candidate = xTok || (authTok && authTok !== publicAnonKey ? authTok : '');
+      if (candidate && candidate.split('.').length === 3 && !candidate.startsWith('hs1.')) {
+        bearer = candidate;
+      }
+    }
+    if (bearer) {
+      globalHeaders = { Authorization: `Bearer ${bearer}` };
+    }
+  }
+
+  const adminClient = createClient(supabaseUrl, effectiveKey, {
+    ...(globalHeaders ? { global: { headers: globalHeaders } } : {}),
     auth: { persistSession: false },
   });
 
@@ -89,9 +140,12 @@ function getSigningSecret() {
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
       process.env.SUPABASE_SECRET_KEY ||
       process.env.__PROSPACES_RUNTIME_SECRET ||
-      'prospaces-stable-fallback-secret-2026'
+      globalThis.__prospacesRuntimeSecret
   );
-  return configured;
+  if (configured) return configured;
+  const generated = crypto.randomBytes(32).toString('hex');
+  globalThis.__prospacesRuntimeSecret = generated;
+  return generated;
 }
 
 export function hashPasswordScrypt(password) {
@@ -563,12 +617,182 @@ export async function tryAutoProvisionTables(client) {
 }
 
 export function syncRuntimeEnvIfNeeded(key, value) {
-  if (key.includes('MAPS') || key.includes('GOOGLE_MAPS')) {
-    process.env.GOOGLE_MAPS_PLATFORM_KEY = value;
-    process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY = value;
-    process.env.GOOGLE_MAPS_API_KEY = value;
+  const cleanKey = String(key || '').trim().toUpperCase();
+  const strVal = value === undefined || value === null ? '' : String(value).trim();
+
+  if (cleanKey === 'GOOGLE_MAPS_MAP_ID' || cleanKey === 'VITE_GOOGLE_MAPS_MAP_ID' || cleanKey === 'MAPS_MAP_ID') {
+    if (strVal) {
+      process.env.GOOGLE_MAPS_MAP_ID = strVal;
+      process.env.VITE_GOOGLE_MAPS_MAP_ID = strVal;
+    } else {
+      delete process.env.GOOGLE_MAPS_MAP_ID;
+      delete process.env.VITE_GOOGLE_MAPS_MAP_ID;
+    }
+    return;
   }
-  if (key === 'GEMINI_API_KEY' || key === 'GOOGLE_GEMINI_API_KEY' || key === 'GOOGLE_API_KEY') {
-    process.env.GEMINI_API_KEY = value;
+
+  if (cleanKey === 'TOMTOM_API_KEY' || cleanKey === 'FLEET_TOMTOM_API_KEY' || cleanKey === 'VITE_TOMTOM_API_KEY') {
+    if (strVal) {
+      process.env.TOMTOM_API_KEY = strVal;
+      process.env.FLEET_TOMTOM_API_KEY = strVal;
+    } else {
+      delete process.env.TOMTOM_API_KEY;
+      delete process.env.FLEET_TOMTOM_API_KEY;
+    }
+    return;
+  }
+
+  if (cleanKey.includes('MAPS') || cleanKey.includes('GOOGLE_MAPS')) {
+    if (strVal) {
+      process.env.GOOGLE_MAPS_PLATFORM_KEY = strVal;
+      process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY = strVal;
+      process.env.GOOGLE_MAPS_API_KEY = strVal;
+    } else {
+      delete process.env.GOOGLE_MAPS_PLATFORM_KEY;
+      delete process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY;
+      delete process.env.GOOGLE_MAPS_API_KEY;
+    }
+  }
+  if (cleanKey === 'GEMINI_API_KEY' || cleanKey === 'GOOGLE_GEMINI_API_KEY' || cleanKey === 'GOOGLE_API_KEY') {
+    if (strVal) process.env.GEMINI_API_KEY = strVal;
+    else delete process.env.GEMINI_API_KEY;
+  }
+  if (
+    cleanKey.startsWith('FLEET_COMPLETE_') ||
+    cleanKey.startsWith('FLEETCOMPLETE_') ||
+    cleanKey.includes('SMTP') ||
+    cleanKey === 'SESSION_SECRET' ||
+    cleanKey === 'TELEMATICS_ENCRYPTION_SECRET' ||
+    cleanKey === 'SUPERADMIN_PASSWORD' ||
+    cleanKey === 'SUPPORT_EMAIL_ADDRESS'
+  ) {
+    if (strVal) process.env[cleanKey] = strVal;
+    else delete process.env[cleanKey];
   }
 }
+
+export async function loadSystemVariables({ organizationId = null, client = null, req = null, forceRefresh = false } = {}) {
+  const orgCandidates = getOrgIdCandidates(organizationId);
+  const cacheKey = orgCandidates[0] || '__global__';
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = systemVarsCache.get(cacheKey);
+    if (cached && now - cached.timestamp < SYSTEM_VARS_CACHE_TTL_MS) {
+      return cached.data;
+    }
+  }
+
+  const sb = client || getSupabaseEnv(req).adminClient;
+  const systemVars = {};
+  const tenantVars = {};
+
+  const assignIfValid = (target, k, v) => {
+    const key = String(k || '').trim().toUpperCase();
+    const val = v === undefined || v === null ? '' : String(v).trim();
+    if (!key || key === SUPER_ADMIN_HASH_KEY || !val) return;
+    target[key] = val;
+  };
+
+  // 1. Base fallback from kv_store_8405be07 (accessible even when service_role is absent)
+  try {
+    const { data, error } = await sb
+      .from('kv_store_8405be07')
+      .select('key, value')
+      .like('key', 'system_env_var:%');
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        const k = row?.value?.key || String(row?.key || '').replace(/^system_env_var:/, '');
+        assignIfValid(systemVars, k, row?.value?.value);
+      }
+    }
+  } catch {}
+
+  // 2. system_settings fallback table
+  try {
+    const { data, error } = await sb
+      .from('system_settings')
+      .select('setting_key, setting_value');
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        assignIfValid(systemVars, row?.setting_key, row?.setting_value);
+      }
+    }
+  } catch {}
+
+  // 3. Primary global Settings -> System Variables (app_env_vars)
+  try {
+    const { data, error } = await sb
+      .from('app_env_vars')
+      .select('key, value');
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        assignIfValid(systemVars, row?.key, row?.value);
+      }
+    }
+  } catch {}
+
+  // 4. Tenant-scoped Settings -> System Variables (tenant_settings & tenant_env_vars)
+  if (orgCandidates.length > 0) {
+    try {
+      const { data, error } = await sb
+        .from('tenant_settings')
+        .select('organization_id, setting_key, setting_value')
+        .in('organization_id', orgCandidates);
+      if (!error && Array.isArray(data)) {
+        for (const targetOrg of [...orgCandidates].reverse()) {
+          for (const row of data) {
+            if (row?.organization_id === targetOrg) {
+              assignIfValid(tenantVars, row?.setting_key, row?.setting_value);
+            }
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      const { data, error } = await sb
+        .from('tenant_env_vars')
+        .select('organization_id, key, value')
+        .in('organization_id', orgCandidates);
+      if (!error && Array.isArray(data)) {
+        for (const targetOrg of [...orgCandidates].reverse()) {
+          for (const row of data) {
+            if (row?.organization_id === targetOrg) {
+              assignIfValid(tenantVars, row?.key, row?.value);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const vars = { ...systemVars, ...tenantVars };
+  if (vars.SESSION_SECRET && !process.env.SESSION_SECRET) {
+    process.env.SESSION_SECRET = vars.SESSION_SECRET;
+  }
+  if (vars.TELEMATICS_ENCRYPTION_SECRET && !process.env.TELEMATICS_ENCRYPTION_SECRET) {
+    process.env.TELEMATICS_ENCRYPTION_SECRET = vars.TELEMATICS_ENCRYPTION_SECRET;
+  }
+
+  const result = { vars, systemVars, tenantVars };
+  systemVarsCache.set(cacheKey, { timestamp: now, data: result });
+  return result;
+}
+
+export async function getSystemVariable(keys, options = {}) {
+  const keyList = Array.isArray(keys) ? keys : [keys];
+  const { vars } = await loadSystemVariables(options);
+  for (const rawKey of keyList) {
+    const k = String(rawKey || '').trim().toUpperCase();
+    if (!k) continue;
+    if (vars[k]) return vars[k];
+  }
+  for (const rawKey of keyList) {
+    const k = String(rawKey || '').trim();
+    if (k && process.env[k] && String(process.env[k]).trim()) {
+      return String(process.env[k]).trim();
+    }
+  }
+  return '';
+}
+

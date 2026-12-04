@@ -1197,9 +1197,9 @@ export default function SuperAdminTenantsView({
                             </p>
 
                             <p className="font-mono text-[10px] text-slate-450 flex items-center space-x-1.5 pt-0.5">
-                              <span className="text-slate-500 font-bold shrink-0">Passcode:</span>
+                              <span className="text-slate-500 font-bold shrink-0">Password:</span>
                               <span className="bg-slate-950 px-1.5 py-0.5 rounded text-amber-400 tracking-wider">
-                                {u.password || 'ProSpaces2026!'}
+                                {u.password ? '••••••••' : 'Managed by System'}
                               </span>
                             </p>
                           </div>

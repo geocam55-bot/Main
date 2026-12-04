@@ -5,24 +5,6 @@ import {
   deserializeType,
 } from '../_lib/tenantHelper.js';
 
-const DEFAULT_BRANCHES = [
-  { id: 'rona_halifax', name: 'RONA+ Halifax (Store 7010)', address: '5500 Chain Lake Dr, Halifax, NS B3S 1H6', type: 'STORE' },
-  { id: 'rona_dartmouth', name: 'RONA+ Dartmouth (Store 7020)', address: '100 Gale Terrace, Dartmouth, NS B3B 0B7', type: 'STORE' },
-  { id: 'rona_bedford', name: 'RONA Bedford (Store 7030)', address: '1650 Bedford Hwy, Bedford, NS B4A 1E8', type: 'STORE' },
-  { id: 'rona_bayers', name: 'RONA Bayers Lake (Store 7040)', address: '200 Chain Lake Dr, Halifax, NS B3S 1D5', type: 'STORE' },
-];
-
-const DEFAULT_TRUCKS = [
-  { id: 'TRK-01', truckNumber: 'TRK-01', name: 'Unit 101 - 26ft Freightliner M2', type: '26ft Box Truck', branchId: 'rona_halifax', branch_id: 'rona_halifax', driver: 'Dave Miller', assignedDriverId: 'Dave Miller', gpsDeviceId: 'FC-TRK01', gpsStatus: 'Connected', lat: 44.6488, lng: -63.5752, gpsLat: 44.6488, gpsLng: -63.5752 },
-  { id: 'TRK-02', truckNumber: 'TRK-02', name: 'Unit 102 - 24ft International MV', type: '24ft Box Truck', branchId: 'rona_halifax', branch_id: 'rona_halifax', driver: 'Sarah Jenkins', assignedDriverId: 'Sarah Jenkins', gpsDeviceId: 'FC-TRK02', gpsStatus: 'Connected', lat: 44.6510, lng: -63.5820, gpsLat: 44.6510, gpsLng: -63.5820 },
-  { id: 'TRK-03', truckNumber: 'TRK-03', name: 'Unit 103 - 26ft Hino 338 Flatbed', type: 'Flatbed Boom Truck', branchId: 'rona_halifax', branch_id: 'rona_halifax', driver: 'Marc LeBlanc', assignedDriverId: 'Marc LeBlanc', gpsDeviceId: 'FC-TRK03', gpsStatus: 'Connected', lat: 44.6390, lng: -63.5910, gpsLat: 44.6390, gpsLng: -63.5910 },
-  { id: 'TRK-04', truckNumber: 'TRK-04', name: 'Unit 104 - 20ft Isuzu NRR', type: '20ft Curtainsider', branchId: 'rona_halifax', branch_id: 'rona_halifax', driver: 'Alex Cormier', assignedDriverId: 'Alex Cormier', gpsDeviceId: 'FC-TRK04', gpsStatus: 'Connected', lat: 44.6550, lng: -63.5680, gpsLat: 44.6550, gpsLng: -63.5680 },
-];
-
-const DEFAULT_USERS = [
-  { id: 'USR-ADMIN', name: 'George Cameron', email: 'geocam55@gmail.com', role: 'Admin', associatedStoreId: 'rona_halifax', status: 'Active' },
-];
-
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -209,9 +191,9 @@ export default async function handler(req, res) {
     return res.status(200).json({
       supabaseActive: true,
       tenantId,
-      branches: deserializedBranches.length > 0 ? deserializedBranches : DEFAULT_BRANCHES,
-      trucks: deserializedTrucks.length > 0 ? deserializedTrucks : DEFAULT_TRUCKS,
-      users: deserializedUsers.length > 0 ? deserializedUsers : DEFAULT_USERS,
+      branches: deserializedBranches,
+      trucks: deserializedTrucks,
+      users: deserializedUsers,
       deliveries: enrichedDeliveries,
     });
   } catch (e) {

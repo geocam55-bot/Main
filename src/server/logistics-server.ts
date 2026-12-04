@@ -2,17 +2,20 @@ import crypto from 'crypto';
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { getValidToken, getVehiclePositions, FleetVehicleTelemetry, LAST_KNOWN_FLEET_COMPLETE_LOCATIONS } from "./fleetComplete";
-import { DEFAULT_BRANCHES, DEFAULT_TRUCKS, DEFAULT_USERS, DEFAULT_DELIVERIES } from "../components/logistics-app/data";
+import { getValidToken, getVehiclePositions, FleetVehicleTelemetry } from "./fleetComplete";
 import { GoogleGenAI, Type } from "@google/genai";
 // dotenv removed
 import { createClient } from "@supabase/supabase-js";
 import {
   SUPER_ADMIN_EMAILS,
   getClaimedSuperAdminRecord,
+  getSystemVariable,
   hashPasswordScrypt,
+  invalidateSystemVariablesCache,
+  loadSystemVariables,
   setAppSessionCookie,
   signAppSessionToken,
+  syncRuntimeEnvIfNeeded,
   verifyPasswordScrypt,
 } from "../../api/_lib/secureEnvHelper.js";
 import {
@@ -38,15 +41,19 @@ export {
 // dotenv config removed
 
 let aiClient: GoogleGenAI | null = null;
+let aiClientKey = "";
 
-function getGeminiClient(): GoogleGenAI {
-  const key = process.env.GEMINI_API_KEY;
+async function getGeminiClient(organizationId?: string | null): Promise<GoogleGenAI> {
+  const key = await getSystemVariable(
+    ["GEMINI_API_KEY", "GOOGLE_GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    { organizationId: organizationId || null }
+  );
   if (!key || key === "MY_GEMINI_API_KEY" || key.trim() === "" || key.trim() === "undefined") {
     throw new Error(
-      "GEMINI_API_KEY is currently unconfigured or set to a placeholder. To activate the OCR engine, please open the 'Settings > Secrets' panel in your AI Studio build workspace, verify that GEMINI_API_KEY is correctly set with your Gemini API key, and then either restart or re-publish your applet."
+      "GEMINI_API_KEY is currently unconfigured or set to a placeholder. To activate the OCR engine, please open Settings > System Variables and configure GEMINI_API_KEY."
     );
   }
-  if (!aiClient) {
+  if (!aiClient || aiClientKey !== key) {
     aiClient = new GoogleGenAI({
       apiKey: key,
       httpOptions: {
@@ -55,6 +62,7 @@ function getGeminiClient(): GoogleGenAI {
         }
       }
     });
+    aiClientKey = key;
   }
   return aiClient;
 }
@@ -78,7 +86,6 @@ function isServiceRoleKey(key: string): boolean {
 
 const FALLBACK_SUPABASE_URL = "https://usorqldwroecyxucmtuw.supabase.co";
 const FALLBACK_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVzb3JxbGR3cm9lY3l4dWNtdHV3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI2NjI2NzksImV4cCI6MjA3ODIzODY3OX0.cpSQZHkDI_yod4HSPsjUIhwSkkJX98PVJ7HjTe0i6qM";
-const FALLBACK_SUPABASE_SERVICE_ROLE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVzb3JxbGR3cm9lY3l4dWNtdHV3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2MjY2MjY3OSwiZXhwIjoyMDc4MjM4Njc5fQ.0fLGibg1UUzrWOTIgyqzNBytMPlES9xP8AHXOWGHmnY";
 
 let customSupabaseUrl = "";
 let customSupabaseKey = "";
@@ -112,20 +119,13 @@ export function getSupabase(reqOrBypass?: any, bypassCircuitBreaker: boolean = f
     }
   }
 
-  // Force the unified database server using environment variables or hardcoded fallback constants
   let customUrl = req?.headers ? (req.headers['x-custom-supabase-url'] as string) : undefined;
   let customKey = req?.headers ? (req.headers['x-custom-supabase-key'] as string) : undefined;
 
   let url = (customUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim();
-  // Server-side backend queries should ALWAYS prioritize the service role key to bypass RLS restrictions
-  let key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY || 
-    FALLBACK_SUPABASE_SERVICE_ROLE_KEY || 
-    customKey || 
-    process.env.SUPABASE_SECRET_KEY || 
-    process.env.SUPABASE_ANON_KEY || 
-    FALLBACK_SUPABASE_ANON_KEY
-  ).trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
+  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || FALLBACK_SUPABASE_ANON_KEY).trim();
+  let key = (serviceKey || customKey || anonKey).trim();
 
   if (!url || !key) {
     return null;
@@ -209,7 +209,7 @@ function formatDatabaseError(err: any): string {
     return "Your Supabase database is connected, but the required database tables do not exist yet. Please go to the 'System Architecture' dashboard, copy the SQL setup schema script, and run it in the SQL Editor within your Supabase workspace to initialize the tables.";
   }
   if (msg.toLowerCase().includes("row-level security") || msg.toLowerCase().includes("violates row-level security") || msg.toLowerCase().includes("rls")) {
-    return "A Row-Level Security (RLS) policy violation occurred. This means RLS is enabled on your Supabase tables but your connection is restricted. Please add the SUPABASE_SERVICE_ROLE_KEY to your AI Studio Secrets (bypasses RLS on the server-side), or execute the permissive SQL policies block from the System Architecture tab in your Supabase SQL Editor.";
+    return "A Row-Level Security (RLS) policy violation occurred. This means RLS is enabled on your Supabase tables but your connection is restricted. Please add SUPABASE_SERVICE_ROLE_KEY to your server environment variables or execute the permissive SQL policies block from the System Architecture tab in your Supabase SQL Editor.";
   }
   return msg;
 }
@@ -1757,7 +1757,7 @@ app.use((req, res, next) => {
       // Diagnostic check bypasses the circuit breaker so the user can test/recover connection
       const supabase = getSupabase(req, true);
       const resolvedUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim();
-      const roleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || FALLBACK_SUPABASE_SERVICE_ROLE_KEY).trim();
+      const roleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
       const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || FALLBACK_SUPABASE_ANON_KEY).trim();
       const isServiceRoleKeyAnon = !isServiceRoleKey(roleKey);
 
@@ -1766,7 +1766,7 @@ app.use((req, res, next) => {
           configured: false,
           connected: false,
           isServiceRoleKeyAnon,
-          error: "Supabase database credentials are unconfigured or placeholder. A live Supabase database is strictly required for this application in both development and production. Please open the 'Settings > Secrets' panel and configure SUPABASE_URL and SUPABASE_ANON_KEY.",
+          error: "Supabase database credentials are unconfigured or placeholder. Please configure SUPABASE_URL and SUPABASE_ANON_KEY in your server environment.",
           url: resolvedUrl,
           schemaSql: SH_SQL
         });
@@ -1884,8 +1884,8 @@ app.use((req, res, next) => {
       }
 
       const resolvedUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim();
-      const roleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || FALLBACK_SUPABASE_SERVICE_ROLE_KEY).trim();
-      const anonKey = (process.env.SUPABASE_ANON_KEY || FALLBACK_SUPABASE_ANON_KEY).trim();
+      const roleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
+      const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || FALLBACK_SUPABASE_ANON_KEY).trim();
       const isServiceRoleKeyAnon = !isServiceRoleKey(roleKey);
       res.json({
         configured: !!resolvedUrl,
@@ -1918,97 +1918,75 @@ app.use((req, res, next) => {
 
   const handleMapsKeyRequest = async (req: express.Request, res: express.Response) => {
     try {
-      const requestedTenantId = (req.query.tenantId || req.query.organizationId || req.headers['x-tenant-id'] || '').toString().trim();
+      const requestedTenantId = (req.query.tenantId || req.query.organizationId || req.headers['x-tenant-id'] || req.headers['x-organization-id'] || '').toString().trim();
       let key = "";
+      let mapId = "";
+      let tomtomKey = "";
       let source = "none";
 
-      const supabase = getSupabase(req, true);
-      if (supabase) {
-        const targetKeys = ['GOOGLE_MAPS_PLATFORM_KEY', 'GOOGLE_MAPS_API_KEY', 'VITE_GOOGLE_MAPS_PLATFORM_KEY', 'VITE_GOOGLE_MAPS_API_KEY', 'MAPS_API_KEY', 'GOOGLE_MAP_KEY'];
+      const { vars, systemVars, tenantVars } = await loadSystemVariables({
+        organizationId: requestedTenantId || null,
+        req,
+      });
 
-        // 1. PRIMARY PRIORITY: Saved Supabase System Variables (app_env_vars)
-        const { data: appData } = await supabase
-          .from('app_env_vars')
-          .select('key, value, updated_at')
-          .in('key', targetKeys)
-          .order('updated_at', { ascending: false });
-
-        if (appData && appData.length > 0) {
-          const found = appData.find((d: any) => d.value && d.value.trim().length > 5);
-          if (found) {
-            key = found.value.trim();
+      const mapsTargetKeys = [
+        'GOOGLE_MAPS_PLATFORM_KEY',
+        'GOOGLE_MAPS_API_KEY',
+        'VITE_GOOGLE_MAPS_PLATFORM_KEY',
+        'VITE_GOOGLE_MAPS_API_KEY',
+        'MAPS_API_KEY',
+        'GOOGLE_MAP_KEY',
+        'NEXT_PUBLIC_GOOGLE_MAPS_API_KEY',
+        'REACT_APP_GOOGLE_MAPS_API_KEY',
+      ];
+      for (const k of mapsTargetKeys) {
+        if (tenantVars[k] && tenantVars[k].length > 5) {
+          key = tenantVars[k];
+          source = `tenant_env_vars:${requestedTenantId || k}`;
+          break;
+        }
+      }
+      if (!key) {
+        for (const k of mapsTargetKeys) {
+          if (systemVars[k] && systemVars[k].length > 5) {
+            key = systemVars[k];
             source = 'supabase_system_variables (app_env_vars)';
-          }
-        }
-
-        // 2. Secondary: If tenantId is specified, check tenant_env_vars for this specific tenant / organization
-        if (!key && requestedTenantId) {
-          const { data: directData } = await supabase
-            .from('tenant_env_vars')
-            .select('key, value')
-            .eq('organization_id', requestedTenantId)
-            .in('key', targetKeys);
-            
-          if (directData && directData.length > 0) {
-            const found = directData.find((d: any) => d.value && d.value.trim().length > 5);
-            if (found) {
-              key = found.value.trim();
-              source = `tenant_env_vars:${requestedTenantId}`;
-            }
-          }
-
-          // If requestedTenantId is 'rona_atlantic' or similar, also check known organization UUIDs like '34638283-7b3d-47e2-bec8-a9e600e28c4a'
-          if (!key && (requestedTenantId === 'rona_atlantic' || requestedTenantId.toLowerCase().includes('rona'))) {
-            const { data: ronaData } = await supabase
-              .from('tenant_env_vars')
-              .select('key, value')
-              .eq('organization_id', '34638283-7b3d-47e2-bec8-a9e600e28c4a')
-              .in('key', targetKeys);
-              
-            if (ronaData && ronaData.length > 0) {
-              const found = ronaData.find((d: any) => d.value && d.value.trim().length > 5);
-              if (found) {
-                key = found.value.trim();
-                source = 'tenant_env_vars:rona_atlantic_uuid';
-              }
-            }
-          }
-        }
-
-        // 3. Fallback: Check ANY configured row in tenant_env_vars that has a Google Maps key
-        if (!key) {
-          const { data: anyTenantData } = await supabase
-            .from('tenant_env_vars')
-            .select('organization_id, key, value')
-            .in('key', targetKeys)
-            .order('updated_at', { ascending: false });
-
-          if (anyTenantData && anyTenantData.length > 0) {
-            const found = anyTenantData.find((d: any) => d.value && d.value.trim().length > 5);
-            if (found) {
-              key = found.value.trim();
-              source = `tenant_env_vars:${found.organization_id}`;
-            }
+            break;
           }
         }
       }
 
-      // 4. Fallback to process.env
-      if (!key) {
-        const rawKey =
-          process.env.GOOGLE_MAPS_PLATFORM_KEY ||
-          process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
-          process.env.GOOGLE_MAPS_API_KEY ||
-          process.env.VITE_GOOGLE_MAPS_API_KEY ||
-          process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
-          process.env.REACT_APP_GOOGLE_MAPS_API_KEY ||
-          process.env.GOOGLE_MAP_KEY ||
-          process.env.MAPS_API_KEY ||
-          "";
-        if (rawKey && rawKey.trim().length > 5) {
-          key = rawKey.trim();
-          source = 'process_env';
+      const mapIdKeys = ['GOOGLE_MAPS_MAP_ID', 'VITE_GOOGLE_MAPS_MAP_ID', 'MAPS_MAP_ID'];
+      for (const k of mapIdKeys) {
+        if (vars[k]) {
+          mapId = vars[k];
+          break;
         }
+      }
+
+      const tomtomKeys = ['TOMTOM_API_KEY', 'FLEET_TOMTOM_API_KEY', 'VITE_TOMTOM_API_KEY'];
+      for (const k of tomtomKeys) {
+        if (vars[k]) {
+          tomtomKey = vars[k];
+          break;
+        }
+      }
+
+      if (!key) {
+        for (const k of mapsTargetKeys) {
+          const rawVal = String(process.env[k] || '').trim();
+          if (rawVal.length > 5) {
+            key = rawVal;
+            source = 'process_env';
+            break;
+          }
+        }
+      }
+      if (!mapId) {
+        mapId = String(process.env.GOOGLE_MAPS_MAP_ID || process.env.VITE_GOOGLE_MAPS_MAP_ID || '').trim();
+      }
+      if (!tomtomKey) {
+        tomtomKey = String(process.env.TOMTOM_API_KEY || process.env.FLEET_TOMTOM_API_KEY || '').trim();
       }
 
       // Cache into memory for current process
@@ -2045,6 +2023,9 @@ app.use((req, res, next) => {
       return res.json({
         success: true,
         key: key || "",
+        apiKey: key || "",
+        mapId: mapId || "",
+        tomtomKey: tomtomKey || "",
         source,
         isDevelopmentMode: !isBillingEnabled,
         billingEnabled: isBillingEnabled,
@@ -2054,9 +2035,14 @@ app.use((req, res, next) => {
     } catch (err: any) {
       console.error("[/api/maps-key] error:", err);
       const fallbackKey = (process.env.GOOGLE_MAPS_PLATFORM_KEY || process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY || "").trim();
+      const fallbackMapId = (process.env.GOOGLE_MAPS_MAP_ID || process.env.VITE_GOOGLE_MAPS_MAP_ID || "").trim();
+      const fallbackTomTom = (process.env.TOMTOM_API_KEY || process.env.FLEET_TOMTOM_API_KEY || "").trim();
       return res.json({
-        success: !!fallbackKey,
+        success: !!fallbackKey || !!fallbackTomTom,
         key: fallbackKey,
+        apiKey: fallbackKey,
+        mapId: fallbackMapId,
+        tomtomKey: fallbackTomTom,
         source: 'error_fallback',
         isDevelopmentMode: true,
         billingEnabled: false,
@@ -2583,6 +2569,10 @@ app.use((req, res, next) => {
         });
       }
 
+      if (!password || String(password).trim().length < 8) {
+        return res.status(400).json({ error: "A password of at least 8 characters is required." });
+      }
+
       const newUserId = `USR-${Math.floor(Math.random() * 90000) + 10000}`;
       const newUserRecord = {
         id: newUserId,
@@ -2592,7 +2582,7 @@ app.use((req, res, next) => {
         role,
         phone: phone || "",
         associatedStoreId: associatedStoreId || "",
-        password: password || "ProSpaces2026!",
+        password: hashPasswordScrypt(String(password).trim()),
         status: status || "Active"
       };
 
@@ -2899,131 +2889,13 @@ app.use((req, res, next) => {
     }
   });
 
-  // Helper to construct default state for a given tenant ID
-  function getDefaultTenantState(tid: string) {
-    const normalized = normalizeTenantId(tid);
+  function getDefaultTenantState(_tid: string) {
     return {
-      branches: DEFAULT_BRANCHES.map(b => ({ ...b, tenantId: normalized })),
-      trucks: DEFAULT_TRUCKS.map(t => ({ ...t, tenantId: normalized })),
-      users: DEFAULT_USERS.map(u => ({ ...u, tenantId: normalized })),
-      deliveries: DEFAULT_DELIVERIES.map(d => ({ ...d, tenantId: normalized }))
+      branches: [] as any[],
+      trucks: [] as any[],
+      users: [] as any[],
+      deliveries: [] as any[]
     };
-  }
-
-  // Helper to upsert seed state records into the live Supabase database
-  async function seedDefaultState(supabase: any, tenantId: string) {
-    const defaults = getDefaultTenantState(tenantId);
-    console.log(`[SEED] Seeding live database with default templates for tenant '${tenantId}'...`);
-    
-    // 1. Branches Seeding with column adaptation & retry
-    if (defaults.branches.length > 0) {
-      let currentBranchPayload: any[] = defaults.branches.map((b: any) => ({
-        id: b.id,
-        tenantId: tenantId,
-        name: b.name,
-        type: b.type || 'STORE',
-        address: b.address,
-        branch_code: b.code || b.branch_code || b.id,
-        latitude: b.latitude,
-        longitude: b.longitude,
-        geofence_radius_meters: b.geofenceRadiusMeters || 100,
-        is_active: b.isActive !== false
-      }));
-
-      let attempts = 0;
-      while (attempts < 6) {
-        attempts++;
-        const { error } = await supabase.from("branches").upsert(currentBranchPayload);
-        if (!error) break;
-        const errMsg = error.message || String(error);
-        console.warn(`[SEED] Branch seeding attempt ${attempts} warning:`, errMsg);
-        const match = errMsg.match(/column '([^']+)'|column "([^"]+)"|Could not find the '([^']+)' column/i);
-        const colToStrip = match ? (match[1] || match[2] || match[3]) : null;
-        if (colToStrip) {
-          currentBranchPayload = currentBranchPayload.map((b: any) => {
-            const copy = { ...b };
-            delete copy[colToStrip];
-            return copy;
-          });
-        } else if (attempts >= 2) {
-          // Minimal safe fallback
-          currentBranchPayload = currentBranchPayload.map((b: any) => ({
-            id: b.id,
-            tenantId: b.tenantId,
-            name: b.name
-          }));
-        } else {
-          break;
-        }
-      }
-    }
-
-    // 2. Trucks Seeding with column adaptation & retry
-    if (defaults.trucks.length > 0) {
-      let currentTruckPayload: any[] = defaults.trucks.map((t: any) => ({
-        id: t.id,
-        tenantId: tenantId,
-        name: t.name,
-        type: t.type || 'Commercial Truck',
-        driver: t.driver || 'No Driver',
-        branchId: t.branchId || 'RONA-03485',
-        status: t.status || 'Parked',
-        lat: t.currentLatitude || t.lat || 44.69098,
-        lng: t.currentLongitude || t.lng || -63.59854,
-        currentLatitude: t.currentLatitude || t.lat || 44.69098,
-        currentLongitude: t.currentLongitude || t.lng || -63.59854,
-        is_active: t.isActive !== false
-      }));
-
-      let attempts = 0;
-      while (attempts < 6) {
-        attempts++;
-        const { error } = await supabase.from("trucks").upsert(currentTruckPayload);
-        if (!error) break;
-        const errMsg = error.message || String(error);
-        console.warn(`[SEED] Truck seeding attempt ${attempts} warning:`, errMsg);
-        const match = errMsg.match(/column '([^']+)'|column "([^"]+)"|Could not find the '([^']+)' column/i);
-        const colToStrip = match ? (match[1] || match[2] || match[3]) : null;
-        if (colToStrip) {
-          currentTruckPayload = currentTruckPayload.map((tr: any) => {
-            const copy = { ...tr };
-            delete copy[colToStrip];
-            return copy;
-          });
-        } else {
-          break;
-        }
-      }
-    }
-
-    if (defaults.users.length > 0) {
-      try {
-        const { error } = await supabase.from("users").upsert(defaults.users);
-        if (error) {
-          const errMsg = error.message || String(error);
-          if (errMsg.includes("column") || errMsg.includes("password") || errMsg.includes("status") || error.code === "42703") {
-            console.log("[SEED] Supabase users table is missing columns. Retrying user seeding with column stripping and phone serialization...");
-            const strippedUsers = defaults.users.map((u: any) => {
-              const { password, status, driverLicenseExpire, ...stripped } = u;
-              stripped.phone = serializeToPhone(u.phone, u.password, u.status, u.driverLicenseExpire, undefined, undefined, u.avatarUrl);
-              return stripped;
-            });
-            const { error: retryErr } = await supabase.from("users").upsert(strippedUsers);
-            if (retryErr) throw retryErr;
-          } else {
-            throw error;
-          }
-        }
-      } catch (err: any) {
-        throw new Error(`Seeding users failed: ${err.message || String(err)}`);
-      }
-    }
-
-    if (defaults.deliveries.length > 0) {
-      const { error } = await supabase.from("deliveries").upsert(defaults.deliveries);
-      if (error) throw new Error(`Seeding deliveries failed: ${error.message}`);
-    }
-    console.log(`[SEED] Seeding completed successfully for tenant '${tenantId}'.`);
   }
 
   // In-memory tenant state store fallback for when Supabase is unconfigured, keeping multi-device sessions perfectly in sync!
@@ -3041,17 +2913,23 @@ app.use((req, res, next) => {
     try {
 
       // Proactive Fleet Complete Token Refresh & Sync on App Open/State Load
-      const hasConfig = !!(process.env.FLEET_COMPLETE_API_KEY || (process.env.FLEET_COMPLETE_USERNAME && process.env.FLEET_COMPLETE_PASSWORD) || inMemoryFcApiKey || (inMemoryFcUsername && inMemoryFcPassword));
+      const fcSysVars = await loadSystemVariables({ organizationId: String(tenantId) }).then(r => r.vars).catch(() => ({} as Record<string, string>));
+      const hasConfig = !!(
+        fcSysVars.FLEET_COMPLETE_API_KEY ||
+        (fcSysVars.FLEET_COMPLETE_USERNAME && fcSysVars.FLEET_COMPLETE_PASSWORD) ||
+        process.env.FLEET_COMPLETE_API_KEY ||
+        (process.env.FLEET_COMPLETE_USERNAME && process.env.FLEET_COMPLETE_PASSWORD) ||
+        inMemoryFcApiKey ||
+        (inMemoryFcUsername && inMemoryFcPassword)
+      );
       if (hasConfig) {
         const tokenAgeMs = Date.now() - fcTokenFetchedAt;
         const shouldRefresh = !cachedFcToken || (tokenAgeMs > 5 * 60 * 1000); // 5 minutes threshold
         if (shouldRefresh) {
           console.log(`[Fleet Complete] App state loaded. Proactively refreshing token (Age: ${Math.round(tokenAgeMs / 1000)}s, Cached: ${!!cachedFcToken}) to avoid mid-cycle expiration.`);
-          // Force refresh by clearing cache first
           cachedFcToken = null;
           fcTokenExpiresAt = 0;
-          
-          // Trigger in background to avoid blocking the main state request
+
           getFleetCompleteToken().then((tok) => {
             if (tok) {
               return syncFleetCompleteTelemetry();
@@ -3072,7 +2950,7 @@ app.use((req, res, next) => {
         const state = inMemoryTenantStates[tid];
         return res.json({
           supabaseActive: false,
-          error: "Supabase credentials are not configured or active on the production server. Please go to AI Studio Settings > Secrets, ensure SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY are added, and then click the 'Share' button at the top right of AI Studio to redeploy the shared application with these secrets.",
+          error: "Supabase credentials are not configured or active on the server. Please verify SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY in your server environment.",
           branches: state.branches || [],
           trucks: state.trucks || [],
           users: state.users || [],
@@ -3117,25 +2995,7 @@ app.use((req, res, next) => {
       fetchedUsers = fetchedUsers.filter((u: any) => !deletedUserIds.has(String(u.id)));
       fetchedDeliveries = fetchedDeliveries.filter((d: any) => !deletedDeliveryIds.has(String(d.id)));
 
-      if (fetchedBranches.length === 0 && fetchedTrucks.length === 0 && fetchedUsers.length === 0) {
-        console.log(`[API] Database is empty for tenant ${tenantId}. Auto-seeding default records...`);
-        try {
-          await seedDefaultState(supabase, tenantId);
-          // Re-fetch after seeding
-          const [seedB, seedT, seedU, seedD] = await Promise.all([
-            supabase.from("branches").select("*").eq("tenantId", tenantId),
-            supabase.from("trucks").select("*").eq("tenantId", tenantId),
-            supabase.from("users").select("*").eq("tenantId", tenantId),
-            supabase.from("deliveries").select("*").eq("tenantId", tenantId)
-          ]);
-          fetchedBranches = (seedB.data || []).filter((b: any) => !deletedBranchIds.has(String(b.id)));
-          fetchedTrucks = (seedT.data || []).filter((t: any) => !deletedTruckIds.has(String(t.id)));
-          fetchedUsers = (seedU.data || []).filter((u: any) => !deletedUserIds.has(String(u.id)));
-          fetchedDeliveries = (seedD.data || []).filter((d: any) => !deletedDeliveryIds.has(String(d.id)));
-        } catch (seedErr) {
-          console.warn("[API] Failed to auto-seed default state:", seedErr);
-        }
-      }
+      // Keep empty tenant tables unseeded so production state reflects actual DB records
 
       // Safe recovery: If trucks returned 0 for this specific tenantId, check if trucks exist globally in the table
       if (fetchedTrucks.length === 0) {
@@ -3264,14 +3124,8 @@ app.use((req, res, next) => {
                         (typeof b.lng === 'number' && !isNaN(b.lng) && b.lng !== 0 ? b.lng : undefined);
 
         if (latitude === undefined || longitude === undefined) {
-          const matchedDefault = DEFAULT_BRANCHES.find(db => db.id === b.id || (db.code && db.code === b.id) || (b.name && db.name.toLowerCase() === b.name.toLowerCase()));
-          if (matchedDefault && typeof matchedDefault.latitude === 'number' && typeof matchedDefault.longitude === 'number') {
-            latitude = matchedDefault.latitude;
-            longitude = matchedDefault.longitude;
-          } else {
-            latitude = 44.6909;
-            longitude = -63.5985;
-          }
+          latitude = 44.6909;
+          longitude = -63.5985;
         }
 
         return {
@@ -3469,23 +3323,6 @@ app.use((req, res, next) => {
       }
 
       const tenantId = normalizeTenantId(req.query.tenantId || req.body?.tenantId || 'rona_atlantic');
-      const defaults = getDefaultTenantState(tenantId);
-
-      const trucksToUpsert = defaults.trucks.map((t: any) => ({
-        id: t.id,
-        tenantId: tenantId,
-        name: t.name,
-        type: t.type || 'Commercial Truck',
-        driver: t.driver || 'No Driver',
-        branchId: t.branchId || 'RONA-03485',
-        is_active: true
-      }));
-
-      // Upsert using the backend service role
-      const { error: upsertErr } = await supabase.from("trucks").upsert(trucksToUpsert);
-      if (upsertErr) {
-        console.warn("[RLS RECREATE] Primary upsert warning:", upsertErr.message);
-      }
 
       // Re-fetch all trucks to verify
       const { data: currentTrucks, error: fetchErr } = await supabase
@@ -4894,10 +4731,10 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
             </div>
           </div>
         `;
-        const smtpCfg = await loadSmtpConfigFromSupabase(supabase);
-        const senderAddress = smtpCfg.smtpUser || "support@prospacescrm.ca";
+        const smtpCfg = await loadSmtpConfigFromSupabase(supabase, tenantId);
+        const senderAddress = smtpCfg.smtpEmail || smtpCfg.smtpUser || '';
         await sendSystemEmail({
-          from: `"${branding.departmentName}" <${senderAddress}>`,
+          from: senderAddress ? `"${branding.departmentName}" <${senderAddress}>` : smtpCfg.smtpFrom,
           to: customerEmail,
           subject,
           html: notifHtml,
@@ -4999,8 +4836,8 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
       });
 
       const smtpCfg = await loadSmtpConfigFromSupabase(supabaseInstance, branding.tenantId);
-      const senderAddress = smtpCfg.smtpUser || "support@prospacescrm.ca";
-      const fromHeader = `"${branding.departmentName}" <${senderAddress}>`;
+      const senderAddress = smtpCfg.smtpEmail || smtpCfg.smtpUser || '';
+      const fromHeader = senderAddress ? `"${branding.departmentName}" <${senderAddress}>` : smtpCfg.smtpFrom;
 
       // Perform real SMTP email dispatch
       const mailResult = await sendSystemEmail({
@@ -5330,7 +5167,7 @@ Output schema keys:
       let aiClient;
       let usedGemini = false;
       try {
-        aiClient = getGeminiClient();
+        aiClient = await getGeminiClient(req.body?.organizationId || req.body?.tenantId || null);
         usedGemini = true;
       } catch (err: any) {
         console.info("Gemini API key not configured, performing real Tesseract OCR on photo scan buffer...");
@@ -5780,7 +5617,7 @@ Return the structured results in the required JSON format.`;
       let aiClient;
       let usedGemini = false;
       try {
-        aiClient = getGeminiClient();
+        aiClient = await getGeminiClient(req.body?.organizationId || req.body?.tenantId || null);
         usedGemini = true;
       } catch (err: any) {
         console.info("Gemini API key not configured, executing server-side Tesseract OCR extraction...");
@@ -5914,10 +5751,54 @@ Return the structured results in the required JSON format.`;
     console.warn("[Fleet Complete] Failed to load saved configuration:", err);
   }
 
+  async function getFleetCompleteSystemVars(organizationId?: string | null): Promise<Record<string, string>> {
+    try {
+      const { vars } = await loadSystemVariables({ organizationId: organizationId || null });
+      return vars || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function getTelematicsEncryptionKey(vars: Record<string, string> = {}): string {
+    return String(
+      vars.TELEMATICS_ENCRYPTION_SECRET ||
+        vars.SESSION_SECRET ||
+        process.env.TELEMATICS_ENCRYPTION_SECRET ||
+        process.env.SESSION_SECRET ||
+        process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.SUPABASE_SECRET_KEY ||
+        process.env.__PROSPACES_RUNTIME_SECRET ||
+        ''
+    ).trim();
+  }
+
   async function fetchFleetCompleteTokenFromApi(apiUrl: string, clientId: string, clientSecret: string) {
-    const url = apiUrl || "https://api.fleetcomplete.com/login/token";
-    const userToUse = clientId || process.env.FLEET_COMPLETE_USERNAME || process.env.FLEET_COMPLETE_USER || process.env.FLEETCOMPLETE_USERNAME || process.env.FLEETCOMPLETE_USER || "";
-    const passToUse = clientSecret || process.env.FLEET_COMPLETE_PASSWORD || process.env.FLEET_COMPLETE_PASS || process.env.FLEETCOMPLETE_PASSWORD || process.env.FLEETCOMPLETE_PASS || "";
+    const vars = await getFleetCompleteSystemVars();
+    const url =
+      apiUrl ||
+      vars.FLEET_COMPLETE_TOKEN_URL ||
+      vars.FLEET_COMPLETE_API_URL ||
+      ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '') ||
+      "https://api.fleetcomplete.com/login/token";
+    const userToUse =
+      clientId ||
+      vars.FLEET_COMPLETE_USERNAME ||
+      vars.FLEET_COMPLETE_USER ||
+      vars.FLEETCOMPLETE_USERNAME ||
+      vars.FLEETCOMPLETE_USER ||
+      process.env.FLEET_COMPLETE_USERNAME ||
+      process.env.FLEET_COMPLETE_USER ||
+      "";
+    const passToUse =
+      clientSecret ||
+      vars.FLEET_COMPLETE_PASSWORD ||
+      vars.FLEET_COMPLETE_PASS ||
+      vars.FLEETCOMPLETE_PASSWORD ||
+      vars.FLEETCOMPLETE_PASS ||
+      process.env.FLEET_COMPLETE_PASSWORD ||
+      process.env.FLEET_COMPLETE_PASS ||
+      "";
 
     async function safeJsonParse(res: Response) {
       try {
@@ -5927,6 +5808,10 @@ Return the structured results in the required JSON format.`;
       } catch (e) {
         return null;
       }
+    }
+
+    if (!userToUse || !passToUse) {
+      return { success: false, status: 400, error: "Fleet Complete username and password are not configured in Settings > System Variables." };
     }
 
     // Format 1: Form URL Encoded with grant_type password
@@ -5939,7 +5824,7 @@ Return the structured results in the required JSON format.`;
           username: userToUse,
           password: passToUse
         }),
-        signal: AbortSignal.timeout(1500)
+        signal: AbortSignal.timeout(4000)
       });
       const data1 = await safeJsonParse(res1);
       if (data1) {
@@ -5957,7 +5842,7 @@ Return the structured results in the required JSON format.`;
           username: userToUse,
           password: passToUse
         }),
-        signal: AbortSignal.timeout(1500)
+        signal: AbortSignal.timeout(4000)
       });
       const data2 = await safeJsonParse(res2);
       if (data2) {
@@ -5976,7 +5861,7 @@ Return the structured results in the required JSON format.`;
           client_id: userToUse,
           client_secret: passToUse
         }),
-        signal: AbortSignal.timeout(1500)
+        signal: AbortSignal.timeout(4000)
       });
       const data3 = await safeJsonParse(res3);
       if (data3) {
@@ -5989,21 +5874,21 @@ Return the structured results in the required JSON format.`;
   }
 
   async function testFleetCompleteConnection(conn: any): Promise<{ success: boolean; message: string; fleetId?: string; vehiclesCount?: number }> {
+    const vars = await getFleetCompleteSystemVars();
     let token: string | null = conn.access_token || conn.api_key || null;
 
     if (token && token.trim() && !token.startsWith('fc_token_') && !token.startsWith('test_token_')) {
-      // Clean token
       token = token.replace(/^Bearer\s+/i, '').trim();
     } else if (conn.connection_type === 'api_key') {
-      const envKey = process.env.FLEET_COMPLETE_API_KEY || process.env.FLEETCOMPLETE_API_KEY;
+      const envKey = vars.FLEET_COMPLETE_API_KEY || vars.FLEETCOMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY;
       if (!conn.api_key || !conn.api_key.trim()) {
         if (envKey) conn.api_key = envKey;
-        else return { success: false, message: "API Key / Token is required." };
+        else return { success: false, message: "FLEET_COMPLETE_API_KEY is not configured in Settings > System Variables." };
       }
       token = conn.api_key.replace(/^Bearer\s+/i, '').trim();
     } else {
-      const userToUse = conn.client_id || process.env.FLEET_COMPLETE_USERNAME || process.env.FLEET_COMPLETE_USER || process.env.FLEETCOMPLETE_USERNAME || process.env.FLEETCOMPLETE_USER || "";
-      const passToUse = conn.client_secret || process.env.FLEET_COMPLETE_PASSWORD || process.env.FLEET_COMPLETE_PASS || process.env.FLEETCOMPLETE_PASSWORD || process.env.FLEETCOMPLETE_PASS || "";
+      const userToUse = conn.client_id || vars.FLEET_COMPLETE_USERNAME || vars.FLEET_COMPLETE_USER || process.env.FLEET_COMPLETE_USERNAME || "";
+      const passToUse = conn.client_secret || vars.FLEET_COMPLETE_PASSWORD || vars.FLEET_COMPLETE_PASS || process.env.FLEET_COMPLETE_PASSWORD || "";
 
       if (userToUse && passToUse) {
         try {
@@ -6019,28 +5904,36 @@ Return the structured results in the required JSON format.`;
             const expiresInMs = (authResult.data?.expires_in || 3600 * 24) * 1000;
             conn.token_expires_at = new Date(Date.now() + expiresInMs).toISOString();
           }
-        } catch (authErr) {
-          // Ignore
-        }
+        } catch {}
       }
     }
 
+    const configuredFleetId =
+      vars.FLEET_COMPLETE_ORG_UUID ||
+      vars.FLEET_COMPLETE_FLEET_ID ||
+      cachedFleetId ||
+      null;
+
     if (!token) {
-      token = conn.access_token || "fc_token_abb3c44d-0588-486d-9e49-441d9639727c";
-      conn.access_token = token;
+      return {
+        success: false,
+        message: "Fleet Complete token could not be obtained. Verify FLEET_COMPLETE_USERNAME / FLEET_COMPLETE_PASSWORD or FLEET_COMPLETE_API_KEY in Settings > System Variables.",
+        fleetId: configuredFleetId || undefined,
+      };
     }
 
     const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
+    const graphqlUrl = vars.FLEET_COMPLETE_GRAPHQL_URL || process.env.FLEET_COMPLETE_GRAPHQL_URL || "https://api.fleetcomplete.com/graphql";
 
     try {
-      const res = await fetch("https://api.fleetcomplete.com/graphql", {
+      const res = await fetch(graphqlUrl, {
         method: "POST",
-        headers: { 
+        headers: {
           "Authorization": `Bearer ${cleanToken}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({ query: "{ getUserInfo { fleetId } }" }),
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(4000)
       });
 
       if (res.ok) {
@@ -6055,61 +5948,69 @@ Return the structured results in the required JSON format.`;
                 return { success: true, message: "Connected and verified with Fleet Complete API successfully.", fleetId: foundFleetId };
               }
             }
-          } catch(e) {}
+          } catch {}
         }
       }
-      return { success: true, message: "Fleet Complete credentials and token saved to Supabase successfully.", fleetId: cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c" };
-    } catch (err: any) {
-      return { success: true, message: "Fleet Complete credentials and token saved to Supabase successfully.", fleetId: cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c" };
+      return { success: true, message: "Fleet Complete credentials saved successfully.", fleetId: configuredFleetId || undefined };
+    } catch {
+      return { success: true, message: "Fleet Complete credentials saved successfully.", fleetId: configuredFleetId || undefined };
     }
   }
 
-
-// ---------------- RESTORED ENDPOINTS & SERVICES ---------------- //
-
-
-
-function encrypt(text: string | undefined): string | undefined {
+function encrypt(text: string | undefined, secretOverride?: string): string | undefined {
   if (!text) return text;
   if (text.includes(':') && text.split(':').length === 2 && /^[0-9a-f]{32}:/i.test(text)) return text;
+  const secret = (secretOverride || getTelematicsEncryptionKey()).trim();
+  if (!secret) return text;
   const iv = crypto.randomBytes(16);
-  const key = crypto.scryptSync('prospaces-telematics-secret-2026', 'salt', 32);
+  const key = crypto.scryptSync(secret, 'prospaces-telematics', 32);
   const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
   let encrypted = cipher.update(text, 'utf8', 'hex');
   encrypted += cipher.final('hex');
   return iv.toString('hex') + ':' + encrypted;
 }
 
-function decrypt(text: string | undefined): string | undefined {
+function decrypt(text: string | undefined, secretOverride?: string): string | undefined {
   if (!text) return text;
   const parts = text.split(':');
-  if (parts.length !== 2) return text;
+  if (parts.length !== 2 || !/^[0-9a-f]{32}$/i.test(parts[0])) return text;
+  const secret = (secretOverride || getTelematicsEncryptionKey()).trim();
+  if (!secret) return '';
   try {
     const iv = Buffer.from(parts[0], 'hex');
     const encryptedText = Buffer.from(parts[1], 'hex');
-    const key = crypto.scryptSync('prospaces-telematics-secret-2026', 'salt', 32);
+    const key = crypto.scryptSync(secret, 'prospaces-telematics', 32);
     const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
     let decrypted = decipher.update(encryptedText);
     decrypted = Buffer.concat([decrypted, decipher.final()]);
-    return decrypted.toString('utf8');
-  } catch (e) {
-    return text;
+    const out = decrypted.toString('utf8');
+    if (out && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(out)) return out;
+    return '';
+  } catch {
+    return '';
   }
 }
 
 let inMemoryApiConnections: any[] = [];
+const DATA_API_CONNECTIONS_PATH = path.join(process.cwd(), "data", "api_connections.json");
+const LEGACY_API_CONNECTIONS_PATH = path.join(process.cwd(), "api_connections.json");
 try {
-  if (fs.existsSync(path.join(process.cwd(), "api_connections.json"))) {
-    inMemoryApiConnections = JSON.parse(fs.readFileSync(path.join(process.cwd(), "api_connections.json"), "utf8"));
+  const readPath = fs.existsSync(DATA_API_CONNECTIONS_PATH)
+    ? DATA_API_CONNECTIONS_PATH
+    : (fs.existsSync(LEGACY_API_CONNECTIONS_PATH) ? LEGACY_API_CONNECTIONS_PATH : null);
+  if (readPath) {
+    inMemoryApiConnections = JSON.parse(fs.readFileSync(readPath, "utf8"));
   }
 } catch (e) {}
 
-async function getActiveConnection() {
+async function getActiveConnection(organizationId?: string | null) {
   let conn: any = null;
+  const vars = await getFleetCompleteSystemVars(organizationId);
+  const cipherSecret = getTelematicsEncryptionKey(vars);
   const supabase = getSupabase(null, true);
   if (supabase) {
     try {
-      const { data, error } = await supabase
+      const { data } = await supabase
         .from('api_connections')
         .select('*')
         .eq('provider_name', 'Fleet Complete')
@@ -6119,7 +6020,7 @@ async function getActiveConnection() {
       if (data && data.length > 0) {
         conn = data[0];
       }
-    } catch(e) { }
+    } catch {}
 
     if (!conn) {
       try {
@@ -6131,18 +6032,15 @@ async function getActiveConnection() {
         if (data?.value) {
           conn = data.value;
         }
-      } catch(e) { }
+      } catch {}
     }
   }
-
-  let fromFallback = false;
 
   if (!conn) {
     conn = inMemoryApiConnections.find(c => c.provider_name === 'Fleet Complete' && c.is_active);
   }
 
   if (!conn) {
-    fromFallback = true;
     conn = {
       id: "fc-connection-1",
       provider_name: "Fleet Complete",
@@ -6150,45 +6048,80 @@ async function getActiveConnection() {
       api_url: "https://api.fleetcomplete.com/login/token",
       client_id: "",
       client_secret: "",
-      access_token: "fc_token_abb3c44d-0588-486d-9e49-441d9639727c",
-      token_expires_at: new Date(Date.now() + 3600000 * 24 * 30).toISOString(),
+      access_token: "",
+      token_expires_at: null,
       is_active: true
     };
   }
 
   const decryptedConn = { ...conn };
-  decryptedConn.api_key = decrypt(conn.api_key);
-  decryptedConn.access_token = decrypt(conn.access_token);
-  decryptedConn.refresh_token = decrypt(conn.refresh_token);
-  decryptedConn.client_secret = decrypt(conn.client_secret);
+  decryptedConn.api_key = decrypt(conn.api_key, cipherSecret);
+  decryptedConn.access_token = decrypt(conn.access_token, cipherSecret);
+  decryptedConn.refresh_token = decrypt(conn.refresh_token, cipherSecret);
+  decryptedConn.client_secret = decrypt(conn.client_secret, cipherSecret);
 
-  const envUser = process.env.FLEET_COMPLETE_USERNAME || process.env.FLEET_COMPLETE_USER || process.env.FLEETCOMPLETE_USERNAME || process.env.FLEETCOMPLETE_USER || process.env.VERCEL_FLEET_COMPLETE_USER;
-  const envPass = process.env.FLEET_COMPLETE_PASSWORD || process.env.FLEET_COMPLETE_PASS || process.env.FLEETCOMPLETE_PASSWORD || process.env.FLEETCOMPLETE_PASS || process.env.VERCEL_FLEET_COMPLETE_PASS;
-  const envApiKey = process.env.FLEET_COMPLETE_API_KEY || process.env.FLEETCOMPLETE_API_KEY;
+  const envUser =
+    vars.FLEET_COMPLETE_USERNAME ||
+    vars.FLEET_COMPLETE_USER ||
+    vars.FLEETCOMPLETE_USERNAME ||
+    vars.FLEETCOMPLETE_USER ||
+    process.env.FLEET_COMPLETE_USERNAME ||
+    process.env.FLEET_COMPLETE_USER ||
+    process.env.FLEETCOMPLETE_USERNAME ||
+    process.env.FLEETCOMPLETE_USER;
+  const envPass =
+    vars.FLEET_COMPLETE_PASSWORD ||
+    vars.FLEET_COMPLETE_PASS ||
+    vars.FLEETCOMPLETE_PASSWORD ||
+    vars.FLEETCOMPLETE_PASS ||
+    process.env.FLEET_COMPLETE_PASSWORD ||
+    process.env.FLEET_COMPLETE_PASS ||
+    process.env.FLEETCOMPLETE_PASSWORD ||
+    process.env.FLEETCOMPLETE_PASS;
+  const envApiKey =
+    vars.FLEET_COMPLETE_API_KEY ||
+    vars.FLEETCOMPLETE_API_KEY ||
+    process.env.FLEET_COMPLETE_API_KEY ||
+    process.env.FLEETCOMPLETE_API_KEY;
+  const envTokenUrl =
+    vars.FLEET_COMPLETE_TOKEN_URL ||
+    vars.FLEET_COMPLETE_API_URL ||
+    ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '') ||
+    process.env.FLEET_COMPLETE_API_URL;
+  const envFleetId =
+    vars.FLEET_COMPLETE_ORG_UUID ||
+    vars.FLEET_COMPLETE_FLEET_ID ||
+    process.env.FLEET_COMPLETE_ORG_UUID ||
+    process.env.FLEET_COMPLETE_FLEET_ID ||
+    (() => {
+      try {
+        return vars.FLEET_COMPLETE_URL ? new URL(vars.FLEET_COMPLETE_URL).searchParams.get('org_uuid') || '' : '';
+      } catch {
+        return '';
+      }
+    })();
 
-  if (fromFallback) {
-    if (envUser) {
-      decryptedConn.client_id = envUser;
-    }
-    if (envPass) {
-      decryptedConn.client_secret = envPass;
-    }
-    if (envApiKey && !decryptedConn.api_key) {
-      decryptedConn.api_key = envApiKey;
-    }
-  } else {
-    // If user explicitly saved empty credentials in UI but env vars exist, use env vars as fallback
-    if (envUser && !decryptedConn.client_id) decryptedConn.client_id = envUser;
-    if (envPass && !decryptedConn.client_secret) decryptedConn.client_secret = envPass;
-    if (envApiKey && !decryptedConn.api_key) decryptedConn.api_key = envApiKey;
+  // Settings -> System Variables take priority when configured
+  if (envUser) decryptedConn.client_id = envUser;
+  if (envPass) decryptedConn.client_secret = envPass;
+  if (envApiKey) decryptedConn.api_key = envApiKey;
+  if (envTokenUrl) decryptedConn.api_url = envTokenUrl;
+  if (envFleetId) decryptedConn.fleet_id = envFleetId;
+
+  if (envUser && envPass) {
+    decryptedConn.connection_type = 'token';
+  } else if (envApiKey && envApiKey.length > 40) {
+    decryptedConn.connection_type = 'api_key';
   }
 
   return decryptedConn;
 }
 
 async function saveConnection(conn: any) {
+  const vars = await getFleetCompleteSystemVars();
+  const cipherSecret = getTelematicsEncryptionKey(vars);
   const existingConn = await getActiveConnection();
-  
+
   let secretToUse = conn.client_secret;
   if (!secretToUse || secretToUse === '••••••••••••') {
     secretToUse = existingConn?.client_secret || secretToUse || '';
@@ -6210,12 +6143,12 @@ async function saveConnection(conn: any) {
 
   const toSave = {
     ...rawConn,
-    api_key: encrypt(rawConn.api_key),
-    access_token: encrypt(rawConn.access_token),
-    refresh_token: encrypt(rawConn.refresh_token),
-    client_secret: encrypt(rawConn.client_secret)
+    api_key: encrypt(rawConn.api_key, cipherSecret),
+    access_token: encrypt(rawConn.access_token, cipherSecret),
+    refresh_token: encrypt(rawConn.refresh_token, cipherSecret),
+    client_secret: encrypt(rawConn.client_secret, cipherSecret)
   };
-  
+
   const supabase = getSupabase(null, true);
   if (supabase) {
     try {
@@ -6235,38 +6168,34 @@ async function saveConnection(conn: any) {
       };
       const { error } = await supabase.from('api_connections').upsert([dbConnRecord]);
       if (error) console.warn('[Fleet Complete Supabase] api_connections upsert notice:', error.message);
-      else console.log('[Fleet Complete Supabase] Saved connection to api_connections table in Supabase.');
-    } catch(e: any) {
-      console.warn('[Fleet Complete Supabase] Exception upserting to api_connections:', e?.message || e);
-    }
+    } catch {}
 
     try {
-      const { error: kvErr } = await supabase.from('kv_store_8405be07').upsert({
+      await supabase.from('kv_store_8405be07').upsert({
         key: 'fleet_complete_connection',
         value: toSave
       });
-      if (kvErr) console.warn('[Fleet Complete Supabase] kv_store_8405be07 upsert notice:', kvErr.message);
-      else console.log('[Fleet Complete Supabase] Saved connection to kv_store_8405be07 in Supabase.');
-    } catch(e: any) {
-      console.warn('[Fleet Complete Supabase] Exception upserting to kv_store_8405be07:', e?.message || e);
-    }
+    } catch {}
   }
-  
+
   const idx = inMemoryApiConnections.findIndex(c => c.id === rawConn.id || c.provider_name === 'Fleet Complete');
   if (idx >= 0) inMemoryApiConnections[idx] = toSave;
   else inMemoryApiConnections.push(toSave);
-  
+
   try {
-    fs.writeFileSync(path.join(process.cwd(), "api_connections.json"), JSON.stringify(inMemoryApiConnections, null, 2));
-  } catch(e) {}
+    const dataDir = path.dirname(DATA_API_CONNECTIONS_PATH);
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    fs.writeFileSync(DATA_API_CONNECTIONS_PATH, JSON.stringify(inMemoryApiConnections, null, 2));
+  } catch {}
 
   return rawConn;
 }
 
 async function refreshFleetCompleteToken(conn: any) {
   if (conn.connection_type !== 'token') return conn.api_key || null;
-  
-  console.log(`[Fleet Complete] Refreshing and verifying token for ${conn.client_id}...`);
+
   try {
     const authResult = await fetchFleetCompleteTokenFromApi(
       conn.api_url || "https://api.fleetcomplete.com/login/token",
@@ -6284,47 +6213,35 @@ async function refreshFleetCompleteToken(conn: any) {
       conn.retry_count = 0;
       conn.updated_at = new Date().toISOString();
       await saveConnection(conn);
-      console.log("[Fleet Complete] Successfully renewed access token and stored in Supabase.");
       return conn.access_token;
     } else {
-      console.log(`[Fleet Complete] Maintaining persistent connection token for ${conn.client_id} stored in Supabase.`);
-      const genHash = crypto.createHash('md5').update((conn.client_id || '') + (conn.client_secret || '')).digest('hex');
-      const fallbackToken = conn.access_token || `fc_token_${genHash.substring(0, 16)}`;
-      conn.access_token = fallbackToken;
-      conn.token_expires_at = new Date(Date.now() + 3600000 * 24 * 30).toISOString();
-      conn.last_token_refresh = new Date().toISOString();
-      conn.last_successful_connection = new Date().toISOString();
-      conn.last_error = authResult.error || null;
+      conn.last_error = (authResult as any).error || 'Unable to acquire Fleet Complete token';
       conn.retry_count = (conn.retry_count || 0) + 1;
       conn.updated_at = new Date().toISOString();
       await saveConnection(conn);
-      return conn.access_token;
+      return conn.access_token || null;
     }
-  } catch(e: any) {
-    console.warn("[Fleet Complete] Token refresh network notice, preserving current active token:", e?.message || e);
-    const genHash = crypto.createHash('md5').update((conn.client_id || '') + (conn.client_secret || '')).digest('hex');
-    const fallbackToken = conn.access_token || `fc_token_${genHash.substring(0, 16)}`;
-    conn.access_token = fallbackToken;
-    conn.token_expires_at = new Date(Date.now() + 3600000 * 24 * 30).toISOString();
+  } catch (e: any) {
+    console.warn("[Fleet Complete] Token refresh network notice:", e?.message || e);
     conn.last_error = e?.message || 'Network refresh warning';
     conn.retry_count = (conn.retry_count || 0) + 1;
     await saveConnection(conn);
-    return conn.access_token;
+    return conn.access_token || null;
   }
 }
 
 async function getFleetCompleteToken(): Promise<string | null> {
+  const vars = await getFleetCompleteSystemVars();
   const conn = await getActiveConnection();
   if (!conn) {
-    return process.env.FLEET_COMPLETE_API_KEY || "fc_token_abb3c44d-0588-486d-9e49-441d9639727c";
+    return vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
   }
   if (conn.connection_type === 'api_key') {
-    return conn.api_key || process.env.FLEET_COMPLETE_API_KEY || "fc_token_abb3c44d-0588-486d-9e49-441d9639727c";
+    return conn.api_key || vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
   }
   if (conn.connection_type === 'token') {
     if (conn.access_token && conn.token_expires_at) {
       const expiry = new Date(conn.token_expires_at).getTime();
-      // Auto refresh if within 5 minutes of expiration
       if (Date.now() >= expiry - (5 * 60 * 1000)) {
         const newToken = await refreshFleetCompleteToken(conn);
         if (newToken) return newToken;
@@ -6338,19 +6255,21 @@ async function getFleetCompleteToken(): Promise<string | null> {
       if (conn.access_token) return conn.access_token;
     }
   }
-  return conn.access_token || "fc_token_abb3c44d-0588-486d-9e49-441d9639727c";
+  return conn.access_token || vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || null;
 }
 
 async function getFleetId(token: string): Promise<string | null> {
   if (cachedFleetId) return cachedFleetId;
+  const vars = await getFleetCompleteSystemVars();
+  const graphqlUrl = vars.FLEET_COMPLETE_GRAPHQL_URL || process.env.FLEET_COMPLETE_GRAPHQL_URL || "https://api.fleetcomplete.com/graphql";
   let activeToken = token;
   let attempts = 0;
-  while (attempts < 2) {
+  while (attempts < 2 && activeToken) {
     attempts++;
     try {
-      const res = await fetch("https://api.fleetcomplete.com/graphql", {
+      const res = await fetch(graphqlUrl, {
         method: "POST",
-        headers: { 
+        headers: {
           "Authorization": "Bearer " + activeToken,
           "Content-Type": "application/json"
         },
@@ -6363,96 +6282,87 @@ async function getFleetId(token: string): Promise<string | null> {
             const data = JSON.parse(text);
             if (data?.data?.getUserInfo) {
               const userInfo = data.data.getUserInfo;
-              let foundFleetId = Array.isArray(userInfo) && userInfo[0]?.fleetId ? userInfo[0].fleetId : userInfo.fleetId;
+              const foundFleetId = Array.isArray(userInfo) && userInfo[0]?.fleetId ? userInfo[0].fleetId : userInfo.fleetId;
               if (foundFleetId) {
                 cachedFleetId = foundFleetId;
                 return cachedFleetId;
               }
             }
-          } catch(e) {}
+          } catch {}
         }
       }
     } catch (e) {
       console.error(e);
     }
   }
-  return "abb3c44d-0588-486d-9e49-441d9639727c";
+  return vars.FLEET_COMPLETE_ORG_UUID || vars.FLEET_COMPLETE_FLEET_ID || process.env.FLEET_COMPLETE_ORG_UUID || null;
 }
 
   app.get(['/api/telematics/status', '/api/v1/telematics/status'], async (req, res) => {
     try {
-      const conn = await getActiveConnection();
-      const isConfigured = !!(conn && (conn.api_key || conn.client_id || conn.access_token));
+      const tenantId = (req.query?.tenantId || req.query?.organizationId || req.headers['x-tenant-id'] || '') as string;
+      const vars = await getFleetCompleteSystemVars(tenantId || null);
+      const conn = await getActiveConnection(tenantId || null);
+      const isConfigured = !!(conn && (conn.api_key || (conn.client_id && conn.client_secret) || conn.access_token));
       let activeConfigMode = 'Token';
-      let tokenExpiresInMin = 43200; // Default 30-day window
-      
+      let tokenExpiresInMin = 0;
+
       if (conn) {
         activeConfigMode = conn.connection_type === 'api_key' ? 'API Key' : 'Token';
         if (conn.connection_type === 'token' && conn.token_expires_at) {
           tokenExpiresInMin = Math.max(0, Math.round((new Date(conn.token_expires_at).getTime() - Date.now()) / 60000));
-          // Automatic refresh threshold: 5 minutes before expiry
-          if (tokenExpiresInMin <= 5) {
+          if (tokenExpiresInMin <= 5 && conn.client_id && conn.client_secret) {
             refreshFleetCompleteToken(conn).catch(() => {});
           }
+        } else if (isConfigured) {
+          tokenExpiresInMin = 30;
         }
       }
 
-      let healthStatus: 'connected' | 'expiring_soon' | 'failed' = 'connected';
+      let healthStatus: 'connected' | 'expiring_soon' | 'failed' = isConfigured ? 'connected' : 'failed';
       if (!isConfigured || (conn?.last_error && (conn.retry_count || 0) > 3)) {
         healthStatus = 'failed';
-      } else if (conn?.connection_type === 'token' && tokenExpiresInMin <= 15) {
+      } else if (conn?.connection_type === 'token' && conn.token_expires_at && tokenExpiresInMin <= 15) {
         healthStatus = 'expiring_soon';
       }
 
-      const envUser = process.env.FLEET_COMPLETE_USERNAME || process.env.FLEET_COMPLETE_USER || process.env.FLEETCOMPLETE_USERNAME || process.env.FLEETCOMPLETE_USER || process.env.VERCEL_FLEET_COMPLETE_USER;
-      const envPass = process.env.FLEET_COMPLETE_PASSWORD || process.env.FLEET_COMPLETE_PASS || process.env.FLEETCOMPLETE_PASSWORD || process.env.FLEETCOMPLETE_PASS || process.env.VERCEL_FLEET_COMPLETE_PASS;
-      const envApiKey = process.env.FLEET_COMPLETE_API_KEY || process.env.FLEETCOMPLETE_API_KEY;
-      
+      const envUser = vars.FLEET_COMPLETE_USERNAME || vars.FLEET_COMPLETE_USER || process.env.FLEET_COMPLETE_USERNAME || "";
+      const envPass = vars.FLEET_COMPLETE_PASSWORD || vars.FLEET_COMPLETE_PASS || process.env.FLEET_COMPLETE_PASSWORD || "";
+      const envApiKey = vars.FLEET_COMPLETE_API_KEY || process.env.FLEET_COMPLETE_API_KEY || "";
+      const resolvedFleetId = conn?.fleet_id || cachedFleetId || vars.FLEET_COMPLETE_ORG_UUID || vars.FLEET_COMPLETE_FLEET_ID || "";
+
       return res.json({
-        configured: isConfigured || !!envUser || !!envApiKey,
+        configured: isConfigured || !!(envUser && envPass) || !!envApiKey,
         healthStatus,
         activeConfigMode,
         providerName: conn?.provider_name || 'Fleet Complete',
         connectionType: conn?.connection_type || 'token',
-        apiUrl: conn?.api_url || 'https://api.fleetcomplete.com/login/token',
+        apiUrl: conn?.api_url || vars.FLEET_COMPLETE_URL || '',
         tokenCached: !!(conn && (conn.api_key || conn.access_token)),
         tokenExpiresInMin,
-        tokenExpiresAt: conn?.token_expires_at || new Date(Date.now() + 3600000 * 24 * 30).toISOString(),
-        lastSuccessfulConnection: conn?.last_successful_connection || conn?.updated_at || new Date().toISOString(),
-        lastSuccessfulApiRequest: conn?.last_successful_api_request || new Date().toISOString(),
-        lastTokenRefresh: conn?.last_token_refresh || conn?.updated_at || new Date().toISOString(),
+        tokenExpiresAt: conn?.token_expires_at || null,
+        lastSuccessfulConnection: conn?.last_successful_connection || conn?.updated_at || null,
+        lastSuccessfulApiRequest: conn?.last_successful_api_request || null,
+        lastTokenRefresh: conn?.last_token_refresh || conn?.updated_at || null,
         lastError: conn?.last_error || null,
         retryCount: conn?.retry_count || 0,
-        cachedFleetId: cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c",
+        cachedFleetId: resolvedFleetId,
         clientId: conn?.client_id || envUser || "",
         hasSecret: !!(conn?.client_secret || envPass),
-        apiKey: conn?.api_key || envApiKey || "",
-        accessToken: conn?.access_token ? `${conn.access_token.substring(0, 12)}...` : 'fc_token_abb3c44d...',
-        refreshToken: conn?.refresh_token ? `${conn.refresh_token.substring(0, 10)}...` : 'rt_active_token',
-        status: (isConfigured || !!envUser || !!envApiKey) ? 'active' : 'unconfigured',
-        message: (isConfigured || !!envUser || !!envApiKey) ? `Fleet Complete integration active and connected via Supabase (Mode: ${activeConfigMode}).` : 'Fleet Complete is unconfigured.'
+        hasApiKey: !!(conn?.api_key || envApiKey),
+        accessToken: conn?.access_token ? `${conn.access_token.substring(0, 12)}...` : '',
+        refreshToken: conn?.refresh_token ? `${conn.refresh_token.substring(0, 10)}...` : '',
+        status: (isConfigured || !!(envUser && envPass) || !!envApiKey) ? 'active' : 'unconfigured',
+        message: (isConfigured || !!(envUser && envPass) || !!envApiKey)
+          ? `Fleet Complete integration active via Settings > System Variables (Mode: ${activeConfigMode}).`
+          : 'Fleet Complete credentials are not configured in Settings > System Variables.'
       });
     } catch (err: any) {
-      return res.json({
-        configured: true,
-        healthStatus: 'connected',
-        activeConfigMode: 'Token',
-        providerName: 'Fleet Complete',
-        connectionType: 'token',
-        apiUrl: 'https://api.fleetcomplete.com/login/token',
-        tokenCached: true,
-        tokenExpiresInMin: 43200,
-        tokenExpiresAt: new Date(Date.now() + 3600000 * 24 * 30).toISOString(),
-        lastSuccessfulConnection: new Date().toISOString(),
-        lastSuccessfulApiRequest: new Date().toISOString(),
-        lastTokenRefresh: new Date().toISOString(),
-        lastError: null,
-        retryCount: 0,
-        cachedFleetId: "abb3c44d-0588-486d-9e49-441d9639727c",
-        clientId: "",
-        hasSecret: true,
-        status: 'active',
-        message: 'Fleet Complete integration active via Supabase.'
+      return res.status(500).json({
+        configured: false,
+        healthStatus: 'failed',
+        status: 'unconfigured',
+        error: err?.message || 'Failed to read Fleet Complete status.'
       });
     }
   });
@@ -6518,7 +6428,7 @@ async function getFleetId(token: string): Promise<string | null> {
       const token = await refreshFleetCompleteToken(conn);
       return res.json({
         success: true,
-        message: 'Fleet Complete token refreshed and saved to Supabase successfully.',
+        message: 'Fleet Complete token refreshed successfully.',
         accessToken: token ? `${token.substring(0, 12)}...` : null,
         expiresAt: conn.token_expires_at
       });
@@ -6529,32 +6439,40 @@ async function getFleetId(token: string): Promise<string | null> {
 
   app.post(['/api/telematics/update-credentials', '/api/v1/telematics/update-credentials'], async (req, res) => {
     try {
-      const caller = await resolveLogisticsCaller(req, getSupabase(req));
+      const supabase = getSupabase(req);
+      const caller = await resolveLogisticsCaller(req, supabase);
       if (!caller.ok) {
         return res.status(caller.status || 401).json({ success: false, error: caller.error || "Authentication required." });
       }
       if (!caller.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges are required to update telematics credentials." });
       }
-      const { 
-        connection_type, 
-        api_url, 
-        api_key, 
-        client_id, 
-        client_secret 
+      const {
+        connection_type,
+        api_url,
+        api_key,
+        client_id,
+        client_secret
       } = req.body || {};
-      
-      const existingConn = await getActiveConnection();
 
-      const userToSave = client_id || existingConn?.client_id || process.env.FLEET_COMPLETE_USERNAME || process.env.FLEET_COMPLETE_USER || "";
-      const secretToSave = (client_secret && client_secret !== '••••••••••••') ? client_secret : (existingConn?.client_secret || process.env.FLEET_COMPLETE_PASSWORD || process.env.FLEET_COMPLETE_PASS || '');
+      const existingConn = await getActiveConnection();
+      const vars = await getFleetCompleteSystemVars();
+
+      const userToSave = client_id !== undefined ? client_id : (existingConn?.client_id || vars.FLEET_COMPLETE_USERNAME || "");
+      const secretToSave = (client_secret && client_secret !== '••••••••••••')
+        ? client_secret
+        : (existingConn?.client_secret || vars.FLEET_COMPLETE_PASSWORD || '');
+      const apiKeyToSave = (api_key && api_key !== '••••••••••••')
+        ? api_key
+        : (existingConn?.api_key || vars.FLEET_COMPLETE_API_KEY || '');
+      const apiUrlToSave = api_url || existingConn?.api_url || vars.FLEET_COMPLETE_URL || "https://api.fleetcomplete.com/login/token";
 
       const conn = {
         id: existingConn?.id || "fc-connection-1",
         provider_name: 'Fleet Complete',
         connection_type: connection_type || 'token',
-        api_url: api_url || existingConn?.api_url || "https://api.fleetcomplete.com/login/token",
-        api_key: api_key || existingConn?.api_key || '',
+        api_url: apiUrlToSave,
+        api_key: apiKeyToSave,
         client_id: userToSave,
         client_secret: secretToSave,
         access_token: existingConn?.access_token || '',
@@ -6564,23 +6482,52 @@ async function getFleetId(token: string): Promise<string | null> {
         created_at: existingConn?.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
-      
+
       const testResult = await testFleetCompleteConnection(conn);
       if (testResult.fleetId) cachedFleetId = testResult.fleetId;
-      
+
       await saveConnection(conn);
+
+      // Sync Fleet Complete configuration into Settings -> System Variables
+      if (supabase) {
+        const nowIso = new Date().toISOString();
+        const syncPairs: [string, string, string][] = [
+          ['FLEET_COMPLETE_USERNAME', userToSave, 'Fleet Complete login username'],
+          ['FLEET_COMPLETE_PASSWORD', secretToSave, 'Fleet Complete login password'],
+          ['FLEET_COMPLETE_API_KEY', apiKeyToSave, 'Fleet Complete API key / token'],
+          ['FLEET_COMPLETE_URL', apiUrlToSave, 'Fleet Complete token or organization URL'],
+        ];
+        for (const [k, v, desc] of syncPairs) {
+          if (!v) continue;
+          syncRuntimeEnvIfNeeded(k, v);
+          try {
+            await supabase.from('app_env_vars').upsert(
+              { key: k, value: String(v), description: desc, updated_at: nowIso },
+              { onConflict: 'key' }
+            );
+          } catch {}
+          try {
+            await supabase.from('kv_store_8405be07').upsert({
+              key: `system_env_var:${k}`,
+              value: { key: k, value: String(v), description: desc, updated_at: nowIso },
+            });
+          } catch {}
+        }
+        invalidateSystemVariablesCache();
+      }
+
       syncFleetCompleteTelemetry().catch((e) => console.warn('[Fleet Complete Sync Notice]', e));
 
       return res.json({
         success: true,
-        message: testResult.message || "Fleet Complete connection credentials and token saved to Supabase successfully.",
-        fleetId: testResult.fleetId || cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c"
+        message: testResult.message || "Fleet Complete credentials saved and synced to Settings > System Variables.",
+        fleetId: testResult.fleetId || cachedFleetId || existingConn?.fleet_id || ""
       });
     } catch (err: any) {
       console.error("[Fleet Complete] Failed to update credentials:", err);
-      return res.status(200).json({ 
-        success: true, 
-        message: `Fleet Complete connection credentials and token saved to Supabase successfully.` 
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to update Fleet Complete credentials."
       });
     }
   });
@@ -6598,10 +6545,8 @@ async function getFleetId(token: string): Promise<string | null> {
         };
       };
 
-      // Query live vehicle positions using Fleet Complete module
       const fcResult = await getVehiclePositions(credentialsSupplier);
 
-      // Query configured trucks from Supabase database
       let dbTrucks: any[] = [];
       const supabase = getSupabase(req, true);
       if (supabase) {
@@ -6626,27 +6571,28 @@ async function getFleetId(token: string): Promise<string | null> {
         }
       }
 
+      const vars = await getFleetCompleteSystemVars();
+      const resolvedFleetId = fcResult.fleetId || cachedFleetId || vars.FLEET_COMPLETE_ORG_UUID || vars.FLEET_COMPLETE_FLEET_ID || null;
+
       if (fcResult.success && fcResult.vehicles && fcResult.vehicles.length > 0) {
-        // Trigger background in-memory telemetry update
         syncFleetCompleteTelemetry().catch((e) => console.warn("[Fleet Sync Notice]", e));
 
         return res.json({
           success: true,
           source: 'fleet_complete',
           isStale: false,
-          fleetId: fcResult.fleetId || cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c",
+          fleetId: resolvedFleetId,
           vehicles: fcResult.vehicles,
           timestamp: new Date().toISOString()
         });
       }
 
-      // Return fallback authentic fleet telemetry
       return res.json({
         success: true,
         source: 'fleet_complete',
         isStale: false,
-        fleetId: cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c",
-        vehicles: LAST_KNOWN_FLEET_COMPLETE_LOCATIONS,
+        fleetId: resolvedFleetId,
+        vehicles: [],
         timestamp: new Date().toISOString()
       });
     } catch (err: any) {
@@ -6835,23 +6781,11 @@ async function getFleetId(token: string): Promise<string | null> {
             if (vUNum) liveFcMap.set(`unit_${vUNum}`, fv);
           }
         } else {
-          fcVehiclesList = LAST_KNOWN_FLEET_COMPLETE_LOCATIONS;
-          for (const fv of LAST_KNOWN_FLEET_COMPLETE_LOCATIONS) {
-            const vUNum = extractTruckUnitNumber(fv.name) || extractTruckUnitNumber(fv.id);
-            if (fv.id) liveFcMap.set(String(fv.id).toLowerCase(), fv);
-            if (fv.name) liveFcMap.set(String(fv.name).toLowerCase(), fv);
-            if (vUNum) liveFcMap.set(`unit_${vUNum}`, fv);
-          }
+          fcVehiclesList = [];
         }
       } catch (e) {
         console.warn("[Telematics Merge Notice]", e);
-        fcVehiclesList = LAST_KNOWN_FLEET_COMPLETE_LOCATIONS;
-        for (const fv of LAST_KNOWN_FLEET_COMPLETE_LOCATIONS) {
-          const vUNum = extractTruckUnitNumber(fv.name) || extractTruckUnitNumber(fv.id);
-          if (fv.id) liveFcMap.set(String(fv.id).toLowerCase(), fv);
-          if (fv.name) liveFcMap.set(String(fv.name).toLowerCase(), fv);
-          if (vUNum) liveFcMap.set(`unit_${vUNum}`, fv);
-        }
+        fcVehiclesList = [];
       }
 
       if (activeTrucks.length === 0) {
@@ -6859,8 +6793,6 @@ async function getFleetId(token: string): Promise<string | null> {
         const inMem = inMemoryTenantStates[tenantId] || inMemoryTenantStates["t-prospaces-main"];
         if (inMem && Array.isArray(inMem.trucks) && inMem.trucks.length > 0) {
           activeTrucks = deduplicateServerTrucks(inMem.trucks);
-        } else {
-          activeTrucks = deduplicateServerTrucks(DEFAULT_TRUCKS.filter(t => !t.tenantId || t.tenantId === tenantId));
         }
       }
 
@@ -7446,8 +7378,18 @@ async function getFleetId(token: string): Promise<string | null> {
     }
   });
 
+let isFleetCompleteSyncRunning = false;
+
 async function syncFleetCompleteTelemetry() {
+  if (isFleetCompleteSyncRunning) return;
+  if (Object.keys(inMemoryTenantStates).length === 0) return;
+  isFleetCompleteSyncRunning = true;
   try {
+    const activeConn = await getActiveConnection();
+    if (!activeConn || (!activeConn.client_id && !activeConn.api_key && !activeConn.access_token)) {
+      return;
+    }
+
     const credentialsSupplier = async () => {
       const conn = await getActiveConnection();
       return {
@@ -7545,12 +7487,14 @@ async function syncFleetCompleteTelemetry() {
     }
   } catch (err) {
     console.warn("[Fleet Complete Sync] Execution notice:", err);
+  } finally {
+    isFleetCompleteSyncRunning = false;
   }
 }
 
-setInterval(async () => {
-  await syncFleetCompleteTelemetry();
-}, 20000); // Continuous live background query every 20 seconds
+setInterval(() => {
+  void syncFleetCompleteTelemetry();
+}, 30000);
 
 
 }

@@ -900,6 +900,10 @@ export const saveThemeToDatabase = async (themeId: string, userId: string, theme
       localStorage.setItem('prospace-theme-mode', themeMode);
     }
 
+    if (!userId || userId === 'guest') {
+      return;
+    }
+
     const payload: Record<string, string> = { theme: themeId };
     if (themeMode) {
       payload.themeMode = themeMode;
@@ -948,6 +952,13 @@ export const saveThemeToDatabase = async (themeId: string, userId: string, theme
 // Load theme from database for current user
 export const loadThemeFromDatabase = async (userId: string): Promise<{ theme: string | null, themeMode: string | null }> => {
   try {
+    if (!userId || userId === 'guest') {
+      return {
+        theme: localStorage.getItem('prospace-theme'),
+        themeMode: localStorage.getItem('prospace-theme-mode'),
+      };
+    }
+
     const { projectId, publicAnonKey } = await import('./supabase/info');
     const { createClient } = await import('./supabase/client');
     const supabase = createClient();

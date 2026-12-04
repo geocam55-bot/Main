@@ -3203,7 +3203,7 @@ SUPABASE_ANON_KEY=your-supabase-key`}
                   </p>
                   <ul className="list-disc pl-4 text-[10.5px] text-amber-800 space-y-1 leading-normal">
                     <li>
-                      <strong>Option A (Recommended):</strong> Add <code className="bg-white/60 font-mono px-1 rounded text-amber-950 text-[10px]">SUPABASE_SERVICE_ROLE_KEY</code> in your AI Studio <em>Settings &gt; Secrets</em> to safely bypass RLS on the server.
+                      <strong>Option A (Recommended):</strong> Configure <code className="bg-white/60 font-mono px-1 rounded text-amber-950 text-[10px]">SUPABASE_SERVICE_ROLE_KEY</code> in <em>Settings &gt; System Variables</em> (or server environment) to safely bypass RLS on the server.
                     </li>
                     <li>
                       <strong>Option B:</strong> Copy the SQL blueprint on the right and run the <em>Row-Level Security (RLS) Master Configuration &amp; Policies</em> block in your Supabase SQL Editor.

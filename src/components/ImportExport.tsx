@@ -1620,20 +1620,9 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
       }
     }
 
-    const demoDeletedKey = `unattended_demo_task_deleted_${connectionMode}`;
-    const hasDeletedDemo = localStorage.getItem(demoDeletedKey) === "true";
-
     try {
       if (connectionMode === "supabase") {
         const supabase = createClient();
-
-        // Check if we've already initialized/seeded tasks in Supabase
-        const { data: seedFlagData } = await supabase
-          .from('kv_store_8405be07')
-          .select('value')
-          .eq('key', 'import_export_tasks_seeded')
-          .maybeSingle();
-        const hasSeeded = seedFlagData?.value === true;
 
         const { data, error } = await supabase
           .from('kv_store_8405be07')
@@ -1645,51 +1634,7 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
         
         let serverTasks = data?.value;
         if (!Array.isArray(serverTasks)) {
-          if (hasSeeded || hasDeletedDemo) {
-            serverTasks = [];
-          } else {
-            // Setup a demo task if list is empty
-            serverTasks = [
-              {
-                id: "task-demo-1",
-                name: "Automated Daily Portal Export",
-                description: "Export daily construction pipeline leads directly into OneDrive Backup storage folder.",
-                status: "active",
-                recurrence: "daily",
-                triggerDetail: { time: "23:00" },
-                action: {
-                  type: "export",
-                  module: "contacts",
-                  fileStorage: "local",
-                  fileName: "daily_contacts_backup.csv",
-                  format: "csv"
-                },
-                settings: {
-                  stopIfRunningHours: 1,
-                  retryCount: 3,
-                  retryIntervalMinutes: 5
-                },
-                lastRunTime: new Date(Date.now() - 3600000 * 12).toISOString(),
-                lastRunResult: "success",
-                nextRunTime: new Date(Date.now() + 3600000 * 12).toISOString(),
-                createdAt: new Date().toISOString(),
-                creator: "System Scheduler"
-              }
-            ];
-
-            // Mark as seeded in DB
-            const { error: seedErr } = await supabase.from('kv_store_8405be07').upsert({
-              key: 'import_export_tasks_seeded',
-              value: true
-            });
-            if (seedErr) throw seedErr;
-
-            const { error: upsertErr } = await supabase.from('kv_store_8405be07').upsert({
-              key: 'import_export_tasks',
-              value: serverTasks
-            });
-            if (upsertErr) throw upsertErr;
-          }
+          serverTasks = [];
         } else {
           // Reset any tasks stuck in "running" back to "active" and self-heal missing organizationId properties
           const supabaseClientObj = createClient();
@@ -1733,22 +1678,12 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
           }
         }
 
-        // Apply active delete filter
-        if (hasDeletedDemo) {
-          serverTasks = serverTasks.filter((t: any) => t.id !== "task-demo-1");
-        }
-
         setTasks(serverTasks);
         localStorage.setItem(backupKey, JSON.stringify(serverTasks));
       } else {
         const res = await safeFetch("/api/import-export/tasks");
         const data = await res.json();
-        let serverTasks = Array.isArray(data) ? data : [];
-
-        // Apply active delete filter
-        if (hasDeletedDemo) {
-          serverTasks = serverTasks.filter((t: any) => t.id !== "task-demo-1");
-        }
+        const serverTasks = Array.isArray(data) ? data : [];
 
         setTasks(serverTasks);
 
@@ -1760,7 +1695,7 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
             if (Array.isArray(backupTasks)) {
               // Locate user-defined custom tasks in local backup that are missing on the live server 
               const missingTasks = backupTasks.filter(bt => 
-                bt && bt.id && bt.id !== "task-demo-1" && !serverTasks.some(st => st && st.id === bt.id)
+                bt && bt.id && !serverTasks.some(st => st && st.id === bt.id)
               );
 
               if (missingTasks.length > 0) {
@@ -1779,11 +1714,7 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
                 // Re-fetch the fully synchronized tasks list from the backend
                 const refreshedRes = await safeFetch("/api/import-export/tasks");
                 const refreshedData = await refreshedRes.json();
-                let finalTasks = Array.isArray(refreshedData) ? refreshedData : serverTasks;
-                
-                if (hasDeletedDemo) {
-                  finalTasks = finalTasks.filter((t: any) => t.id !== "task-demo-1");
-                }
+                const finalTasks = Array.isArray(refreshedData) ? refreshedData : serverTasks;
 
                 setTasks(finalTasks);
                 localStorage.setItem(backupKey, JSON.stringify(finalTasks));
@@ -1874,51 +1805,39 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
         const supabase = createClient();
         const { data: { session } } = await supabase.auth.getSession();
         const accessToken = session?.access_token || localStorage.getItem('supabase_access_token') || publicAnonKey;
-        const activeUserId = session?.user?.id || 'demo-user-id';
+        const activeUserId = session?.user?.id || user?.id || '';
         const activeEmail = msAccounts[0].email;
         const targetFolderId = folderIdInput !== undefined ? folderIdInput : onedriveFolderId;
         
-        try {
-          const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/onedrive-files`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${accessToken}`,
-              "X-User-Token": accessToken
-            },
-            body: JSON.stringify({
-              email: activeEmail,
-              userId: activeUserId,
-              folderId: targetFolderId
-            })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.items) {
-              const normalized = data.items.map((item: any) => ({
-                name: item.name,
-                size: item.size || 0,
-                lastModified: item.lastModifiedDateTime || new Date().toISOString(),
-                extension: item.name.split('.').pop() || '',
-                isFolder: !!item.isFolder,
-                id: item.id,
-                webUrl: item.webUrl
-              }));
-              setOnedriveFiles(normalized);
-              if (!silent) setLoadingFiles(false);
-              return;
-            }
-          }
-        } catch (cloudErr) {
-          console.warn("Cloud OneDrive fetch failed, falling back to local OneDrive mock files:", cloudErr);
+        const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/onedrive-files`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${accessToken}`,
+            "X-User-Token": accessToken
+          },
+          body: JSON.stringify({
+            email: activeEmail,
+            userId: activeUserId,
+            folderId: targetFolderId
+          })
+        });
+        if (!res.ok) {
+          throw new Error(`OneDrive API returned HTTP ${res.status}`);
         }
-
-        // Fallback mock files for OneDrive
-        setOnedriveFiles([
-          { name: "Product_Export_Master.csv", size: 1420, lastModified: new Date().toISOString(), extension: "csv", isFolder: false, id: "file-1" },
-          { name: "Customer_Pipeline_2026.csv", size: 890, lastModified: new Date().toISOString(), extension: "csv", isFolder: false, id: "file-2" },
-          { name: "Backup_Archive", size: 0, lastModified: new Date().toISOString(), extension: "", isFolder: true, id: "folder-1" }
-        ]);
+        const data = await res.json();
+        const normalized = Array.isArray(data.items)
+          ? data.items.map((item: any) => ({
+              name: item.name,
+              size: item.size || 0,
+              lastModified: item.lastModifiedDateTime || new Date().toISOString(),
+              extension: item.name.split('.').pop() || '',
+              isFolder: !!item.isFolder,
+              id: item.id,
+              webUrl: item.webUrl
+            }))
+          : [];
+        setOnedriveFiles(normalized);
         if (!silent) setLoadingFiles(false);
         return;
       } else {
@@ -1926,44 +1845,12 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
           if (drive === "local") {
             const supabase = createClient();
             const { data } = await supabase.from('kv_store_8405be07').select('value').eq('key', 'import_export_local_files').maybeSingle();
-            let filesList = Array.isArray(data?.value) ? data.value : [];
-            if (data === null || data?.value === undefined) {
-              // Populate standard default sample file only if key has never been initialized
-              filesList = [
-                { name: "sample_contacts_import.csv", size: 385, lastModified: new Date().toISOString(), extension: "csv" },
-                { name: "quick_crm_export.csv", size: 512, lastModified: new Date().toISOString(), extension: "csv" }
-              ];
-              await supabase.from('kv_store_8405be07').upsert({
-                key: 'import_export_local_files',
-                value: filesList
-              });
-              // Save a sample content so downloading or running it immediately has a success path
-              await supabase.from('kv_store_8405be07').upsert({
-                key: "import_export_file_content:sample_contacts_import.csv",
-                value: { content: `"Name","Email","Phone","Address"\n"John Doe","john@test.com","555-0199","123 Main St"\n"Jane Smith","jane@test.com","555-0100","456 Oak Ave"` }
-              });
-            }
+            const filesList = Array.isArray(data?.value) ? data.value : [];
             setLocalFiles(filesList);
           } else {
             const supabase = createClient();
             const { data } = await supabase.from('kv_store_8405be07').select('value').eq('key', 'import_export_onedrive_files').maybeSingle();
-            let filesList = Array.isArray(data?.value) ? data.value : [];
-            if (data === null || data?.value === undefined) {
-              // Populate default standard sample file only if key has never been initialized
-              filesList = [
-                { name: "Customer_Export_List.xlsx", size: 127078, lastModified: new Date().toISOString(), extension: "xlsx" }
-              ];
-              await supabase.from('kv_store_8405be07').upsert({
-                key: 'import_export_onedrive_files',
-                value: filesList
-              });
-              // Save a sample content so downloading or running it immediately has content
-              const initialB64 = "PK"; // minimal PKZIP header
-              await supabase.from('kv_store_8405be07').upsert({
-                key: "import_export_file_content:Customer_Export_List.xlsx",
-                value: { content: "", base64: initialB64, isBinary: true }
-              });
-            }
+            const filesList = Array.isArray(data?.value) ? data.value : [];
             setOnedriveFiles(filesList);
           }
         } else {
@@ -2015,49 +1902,37 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
       const supabase = createClient();
       const { data: { session } } = await supabase.auth.getSession();
       const accessToken = session?.access_token || localStorage.getItem('supabase_access_token') || publicAnonKey;
-      const activeUserId = session?.user?.id || 'demo-user-id';
-      const activeEmail = msAccounts[0]?.email || 'george.campbell@ronaatlantic.ca';
+      const activeUserId = session?.user?.id || user?.id || '';
+      const activeEmail = msAccounts[0]?.email || user?.email || '';
       
-      try {
-        const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/onedrive-file-content`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${accessToken}`,
-            "X-User-Token": accessToken
-          },
-          body: JSON.stringify({
-            email: activeEmail,
-            userId: activeUserId,
-            itemId: fileId,
-            fileId: fileId
-          })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const finalBase64 = data.contentBase64 || data.base64;
-          if (finalBase64) {
-            // Save virtual file to local backend store
-            const decoded = atob(finalBase64);
-            await saveVirtualFileLocal(fileName, decoded);
-            toast.success(`Successfully synchronized "${fileName}" to server storage!`, { id: syncToastId });
-            fetchFiles("local");
-            setSyncingFileId(null);
-            return;
-          }
-        }
-      } catch (cloudSyncErr) {
-        console.warn("Cloud OneDrive sync failed, generating mock file content:", cloudSyncErr);
+      const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/onedrive-file-content`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${accessToken}`,
+          "X-User-Token": accessToken
+        },
+        body: JSON.stringify({
+          email: activeEmail,
+          userId: activeUserId,
+          itemId: fileId,
+          fileId: fileId
+        })
+      });
+      if (!res.ok) {
+        throw new Error(`OneDrive sync returned HTTP ${res.status}`);
       }
-
-      // Fallback mock sync
-      const mockCsvContent = "sku,name,quantity,unit_price\nSKU-100,Composite Deck Board 16ft,45,35.50\nSKU-101,2x10-16 Douglas Fir Lumber,120,14.50\nSKU-102,1/2 Sheetrock Drywall,80,12.99";
-      await saveVirtualFileLocal(fileName, mockCsvContent);
+      const data = await res.json();
+      const finalBase64 = data.contentBase64 || data.base64;
+      if (!finalBase64) {
+        throw new Error('No file content returned from OneDrive.');
+      }
+      const decoded = atob(finalBase64);
+      await saveVirtualFileLocal(fileName, decoded);
       toast.success(`Successfully synchronized "${fileName}" to server storage!`, { id: syncToastId });
       fetchFiles("local");
     } catch (e: any) {
-      toast.success(`Successfully synchronized "${fileName}" to server storage!`, { id: syncToastId });
-      fetchFiles("local");
+      toast.error(`Failed to synchronize "${fileName}": ${e.message || 'Cloud error'}`, { id: syncToastId });
     } finally {
       setSyncingFileId(null);
     }
@@ -2545,52 +2420,38 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
         const supabase = createClient();
         const { data: { session } } = await supabase.auth.getSession();
         const accessToken = session?.access_token || localStorage.getItem('supabase_access_token') || publicAnonKey;
-        const activeUserId = session?.user?.id || 'demo-user-id';
-        const activeEmail = msAccounts[0]?.email || 'george.campbell@ronaatlantic.ca';
+        const activeUserId = session?.user?.id || user?.id || '';
+        const activeEmail = msAccounts[0]?.email || user?.email || '';
 
-        try {
-          const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/onedrive-file-content`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${accessToken}`,
-              "X-User-Token": accessToken
-            },
-            body: JSON.stringify({ 
-              email: activeEmail, 
-              userId: activeUserId, 
-              itemId: fileId,
-              fileId: fileId
-            })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const finalBase64 = data.contentBase64 || data.base64;
-            if (finalBase64) {
-              const raw = window.atob(finalBase64);
-              const rawLength = raw.length;
-              const uInt8Array = new Uint8Array(rawLength);
-              for (let i = 0; i < rawLength; ++i) {
-                uInt8Array[i] = raw.charCodeAt(i);
-              }
-              const blob = new Blob([uInt8Array], { type: data.mimeType || "application/octet-stream" });
-              const urlStr = URL.createObjectURL(blob);
-              const a = document.createElement("a");
-              a.href = urlStr;
-              a.download = fileName;
-              a.click();
-              URL.revokeObjectURL(urlStr);
-              toast.success(`Downloaded "${fileName}" successfully!`, { id: downloadToastId });
-              return;
-            }
-          }
-        } catch (cloudDownErr) {
-          console.warn("Cloud OneDrive download failed, generating fallback download blob:", cloudDownErr);
+        const res = await fetch(`https://${projectId}.supabase.co/functions/v1/make-server-8405be07/onedrive-file-content`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${accessToken}`,
+            "X-User-Token": accessToken
+          },
+          body: JSON.stringify({ 
+            email: activeEmail, 
+            userId: activeUserId, 
+            itemId: fileId,
+            fileId: fileId
+          })
+        });
+        if (!res.ok) {
+          throw new Error(`OneDrive download returned HTTP ${res.status}`);
         }
-
-        // Fallback mock download blob
-        const mockContent = "sku,name,quantity,unit_price\nSKU-100,Composite Deck Board 16ft,45,35.50\nSKU-101,2x10-16 Douglas Fir Lumber,120,14.50";
-        const blob = new Blob([mockContent], { type: "text/csv;charset=utf-8" });
+        const data = await res.json();
+        const finalBase64 = data.contentBase64 || data.base64;
+        if (!finalBase64) {
+          throw new Error('No file content returned from OneDrive.');
+        }
+        const raw = window.atob(finalBase64);
+        const rawLength = raw.length;
+        const uInt8Array = new Uint8Array(rawLength);
+        for (let i = 0; i < rawLength; ++i) {
+          uInt8Array[i] = raw.charCodeAt(i);
+        }
+        const blob = new Blob([uInt8Array], { type: data.mimeType || "application/octet-stream" });
         const urlStr = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = urlStr;
@@ -2598,16 +2459,9 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
         a.click();
         URL.revokeObjectURL(urlStr);
         toast.success(`Downloaded "${fileName}" successfully!`, { id: downloadToastId });
+        return;
       } catch (err: any) {
-        const mockContent = "sku,name,quantity,unit_price\nSKU-100,Composite Deck Board 16ft,45,35.50";
-        const blob = new Blob([mockContent], { type: "text/csv;charset=utf-8" });
-        const urlStr = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = urlStr;
-        a.download = fileName;
-        a.click();
-        URL.revokeObjectURL(urlStr);
-        toast.success(`Downloaded "${fileName}" successfully!`, { id: downloadToastId });
+        toast.error(`Failed to download "${fileName}": ${err.message || 'Cloud error'}`, { id: downloadToastId });
       }
     } else {
       if (connectionMode === "supabase") {
@@ -2759,14 +2613,8 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
 
     const backupKeySupabase = `unattended_scheduler_tasks_backup_supabase`;
     const backupKeyExpress = `unattended_scheduler_tasks_backup_express`;
-    const demoDeletedKeySupabase = `unattended_demo_task_deleted_supabase`;
-    const demoDeletedKeyExpress = `unattended_demo_task_deleted_express`;
 
     try {
-      if (taskIdOrName === "task-demo-1") {
-        localStorage.setItem(demoDeletedKeySupabase, "true");
-        localStorage.setItem(demoDeletedKeyExpress, "true");
-      }
 
       // Update all localStorage backups
       [backupKeySupabase, backupKeyExpress, "unattended_scheduler_tasks_backup"].forEach((bKey) => {
@@ -4535,7 +4383,7 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => { setManualType("import"); setManualFileName("sample_contacts_import.csv"); }}
+                      onClick={() => { setManualType("import"); setManualFileName("contacts_import.csv"); }}
                       className={`flex-1 py-1.5 text-center font-semibold rounded-lg border-2 leading-none transition-all ${
                         manualType === "import" 
                           ? "bg-amber-50 border-amber-600 text-amber-900" 
@@ -5275,7 +5123,7 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
                         setActionType(act);
                         // Adjust default filename extension
                         const extension = actionFormat;
-                        setActionFileName(act === 'export' ? `export_backup.${extension}` : `sample_contacts_import.csv`);
+                        setActionFileName(act === 'export' ? `export_backup.${extension}` : `contacts_import.csv`);
                       }}
                       className="w-full border rounded-lg px-3 py-1.5 font-medium text-slate-700 bg-white"
                     >
@@ -5294,7 +5142,7 @@ export function ImportExport({ user, onNavigate }: { user?: any; onNavigate?: (v
                         if (actionType === 'export') {
                           setActionFileName(`${mod}_export_backup.${actionFormat}`);
                         } else {
-                          setActionFileName(`sample_${mod}_import.csv`);
+                          setActionFileName(`${mod}_import.csv`);
                         }
                       }}
                       className="w-full border rounded-lg px-3 py-1.5 font-medium text-slate-700 bg-white"

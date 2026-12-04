@@ -5,15 +5,16 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
 
   try {
-    const conn = await getActiveConnection();
-    const result = await fetchLiveFleetCompleteVehicles();
+    const tenantId = String(req.query?.tenantId || req.query?.organizationId || req.headers?.['x-tenant-id'] || 'rona_atlantic').trim();
+    const conn = await getActiveConnection(tenantId);
+    const result = await fetchLiveFleetCompleteVehicles(tenantId);
 
     if (result.success && result.vehicles && result.vehicles.length > 0) {
       return res.status(200).json({
         success: true,
-        source: "fleet_complete",
+        source: result.source || "fleet_complete",
         isStale: false,
-        fleetId: result.fleetId || "abb3c44d-0588-486d-9e49-441d9639727c",
+        fleetId: result.fleetId || conn?.fleet_id || null,
         vehicles: result.vehicles,
         timestamp: new Date().toISOString()
       });
@@ -21,9 +22,9 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      source: "fleet_complete",
+      source: result.source || "fleet_complete",
       isStale: false,
-      fleetId: "abb3c44d-0588-486d-9e49-441d9639727c",
+      fleetId: result.fleetId || conn?.fleet_id || null,
       warning: result.message || "No live vehicles reported from Fleet Complete at this moment.",
       vehicles: [],
       timestamp: new Date().toISOString()

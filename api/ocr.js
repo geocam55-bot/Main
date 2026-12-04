@@ -1,6 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
-
-const FALLBACK_API_KEY = process.env.GEMINI_API_KEY || '';
+import { getSystemVariable } from './_lib/secureEnvHelper.js';
 
 export default async function handler(req, res) {
   res.setHeader("Content-Type", "application/json");
@@ -31,7 +30,18 @@ export default async function handler(req, res) {
     const mimeType = parts[1];
     const base64Data = parts[2];
 
-    const apiKey = process.env.GEMINI_API_KEY || FALLBACK_API_KEY;
+    const organizationId = String(
+      req.body?.organizationId ||
+        req.body?.tenantId ||
+        req.headers?.['x-organization-id'] ||
+        req.headers?.['x-tenant-id'] ||
+        ''
+    ).trim();
+
+    const apiKey = await getSystemVariable(
+      ['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+      { organizationId: organizationId || null, req }
+    );
     if (apiKey && apiKey !== "MY_GEMINI_API_KEY" && apiKey.trim() !== "" && apiKey.trim() !== "undefined") {
       try {
         const ai = new GoogleGenAI({
@@ -42,7 +52,7 @@ export default async function handler(req, res) {
         });
 
         const fieldListPrompt = Object.entries(fieldsToExtract || {})
-          .map(([key, fObj]: [string, any]) => `- "${key}" (${fObj.label || key}): Extract the exact value found in the document.`)
+          .map(([key, fObj]) => `- "${key}" (${fObj?.label || key}): Extract the exact value found in the document.`)
           .join("\n");
 
         const hasSkuBox = Object.keys(fieldsToExtract || {}).some(k => k.toLowerCase().includes("sku box") || (fieldsToExtract[k]?.label || "").toLowerCase().includes("sku box"));

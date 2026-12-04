@@ -783,44 +783,10 @@ export default function DriverMobileApp({
   // Current active stop
   const currentStop = liveStops[activeStopIndex] || liveStops[0] || null;
 
-  // Default authentic stops fallback if assigned truck has no active deliveries today
-  const defaultDemoStops: DriverStop[] = useMemo(() => [
-    {
-      id: 'stop-apex-demo',
-      stopNumber: 4,
-      customerName: 'Apex Home Builders',
-      address: '452 Coastal Way, Savannah, GA 31404',
-      items: [
-        { name: '2x4 SPF Lumber (8ft)', quantity: 50, checked: false },
-        { name: 'LVL Beams (16ft)', quantity: 12, checked: false }
-      ],
-      status: 'pending',
-      lat: 32.0809,
-      lng: -81.0912,
-      delivery: {
-        id: 'SO-300908',
-        invoiceNumber: 'INV-300908',
-        epicorSalesOrder: '300908',
-        customerName: 'Apex Home Builders',
-        deliveryAddress: '452 Coastal Way, Savannah, GA 31404',
-        phone: '902-555-0199',
-        status: DeliveryStatus.PICKED_AND_LOADED,
-        registeredAt: new Date().toISOString(),
-        originBranch: workingTenant.name || 'RONA Tantallon',
-        cargoManifest: [
-          { line: 1, ordered: 50, sku: 'LUM-2X4-SPF-08', description: '2x4 SPF Lumber (8ft)', units: 'PC', pricePer: '8.45', extension: '422.50' },
-          { line: 2, ordered: 12, sku: 'LVL-BEAM-16', description: 'LVL Beams (16ft)', units: 'PC', pricePer: '112.00', extension: '1344.00' }
-        ],
-        history: []
-      } as any
-    }
-  ], [workingTenant.name]);
-
   // Current effective stop list for the Route Screen
   const effectiveRouteStops = useMemo(() => {
-    if (liveStops && liveStops.length > 0) return liveStops;
-    return defaultDemoStops;
-  }, [liveStops, defaultDemoStops]);
+    return liveStops || [];
+  }, [liveStops]);
 
   const effectiveCurrentStop = effectiveRouteStops[activeStopIndex] || effectiveRouteStops[0] || null;
 
@@ -1431,7 +1397,7 @@ export default function DriverMobileApp({
                       type="button"
                       onClick={() => {
                         setDriverIdInput(d.email);
-                        setDriverPasswordInput('Password123!');
+                        setDriverPasswordInput('');
                       }}
                       className="p-2 bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl text-left transition-all cursor-pointer shadow-2xs group"
                     >
@@ -1467,7 +1433,7 @@ export default function DriverMobileApp({
                     <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                       PIN / Password
                     </label>
-                    <span className="text-[10px] text-slate-400 font-mono">Default: Password123!</span>
+                    <span className="text-[10px] text-slate-400 font-mono">Enter your assigned PIN or password</span>
                   </div>
                   <input 
                     type="password"
@@ -1858,13 +1824,13 @@ export default function DriverMobileApp({
               <div className="flex items-center justify-between pt-1 pb-1">
                 <div>
                   <h1 className="text-xl font-black text-white leading-tight">
-                    {driverUser?.name || assignedTruck?.driver || 'Dave Miller'}
+                    {driverUser?.name || assignedTruck?.driver || 'Driver'}
                   </h1>
                   <p className="text-xs font-bold text-slate-200 mt-0.5">
-                    Truck #{assignedTruck?.truckNumber || assignedTruck?.id?.replace(/[^0-9]/g, '') || (assignedTruck as any)?.vehicleNumber || '104'}
+                    {assignedTruck ? `Truck #${assignedTruck?.truckNumber || assignedTruck?.id?.replace(/[^0-9]/g, '') || (assignedTruck as any)?.vehicleNumber || assignedTruck.name}` : 'No Truck Assigned'}
                   </p>
                   <p className="text-[11px] text-slate-400 font-medium">
-                    {assignedTruck?.type || (assignedTruck as any)?.vehicleType || 'Lumber Flatbed'}
+                    {assignedTruck?.type || (assignedTruck as any)?.vehicleType || 'Fleet Vehicle'}
                   </p>
                 </div>
 
@@ -1914,14 +1880,14 @@ export default function DriverMobileApp({
                 </div>
 
                 <h3 className="text-base font-black text-slate-900 leading-tight mt-1">
-                  Jobsite #{effectiveCurrentStop?.stopNumber || 4} - {effectiveCurrentStop?.customerName || 'Apex Home Builders'}
+                  {effectiveCurrentStop ? `Jobsite #${effectiveCurrentStop.stopNumber} - ${effectiveCurrentStop.customerName}` : 'No Active Delivery Stop'}
                 </h3>
 
                 <div className="flex items-center justify-between mt-1.5">
                   <div className="flex items-center space-x-1.5 min-w-0 flex-1">
                     <MapPin className="h-4 w-4 text-red-500 shrink-0" />
                     <p className="text-xs font-medium text-slate-600 truncate">
-                      {effectiveCurrentStop?.address || '452 Coastal Way, Savannah, GA 31404'}
+                      {effectiveCurrentStop?.address || 'No route stop address assigned'}
                     </p>
                   </div>
                   <div className="flex items-center space-x-1 shrink-0 ml-2">

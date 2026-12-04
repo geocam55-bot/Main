@@ -1,22 +1,62 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import { getSupabaseEnv, loadSystemVariables } from './secureEnvHelper.js';
 
-const FALLBACK_SUPABASE_URL = "https://usorqldwroecyxucmtuw.supabase.co";
-const FALLBACK_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVzb3JxbGR3cm9lY3l4dWNtdHV3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI2NjI2NzksImV4cCI6MjA3ODIzODY3OX0.cpSQZHkDI_yod4HSPsjUIhwSkkJX98PVJ7HjTe0i6qM";
-const DEFAULT_FLEET_ID = 'f273b680-2105-427a-9e57-4dcef2979ec1';
-const DEFAULT_USER_ID = '453ef6dd-e61f-416d-88c2-fa5ff3fc408f';
+const DEFAULT_FC_TOKEN_URL = 'https://api.fleetcomplete.com/login/token';
+const DEFAULT_FC_GRAPHQL_URL = 'https://api.fleetcomplete.com/graphql';
+const DEFAULT_FC_REST_URL = 'https://api.fleetcomplete.com/v1.0/vehicle/positions';
 
-function getConfiguredFleetId() {
-  const configuredUrl = process.env.FLEET_COMPLETE_URL;
-  if (configuredUrl) {
-    try {
-      const orgUuid = new URL(configuredUrl).searchParams.get('org_uuid');
-      if (orgUuid) return orgUuid;
-    } catch (_) {
-      // Ignore malformed optional configuration and use the known organization.
-    }
+function parseOrgUuidFromUrl(configuredUrl) {
+  if (!configuredUrl) return '';
+  try {
+    return new URL(configuredUrl).searchParams.get('org_uuid') || '';
+  } catch {
+    return '';
   }
-  return DEFAULT_FLEET_ID;
+}
+
+async function resolveTelematicsVars(organizationId = null) {
+  try {
+    const { vars } = await loadSystemVariables({ organizationId });
+    return vars || {};
+  } catch {
+    return {};
+  }
+}
+
+async function getConfiguredFleetId(organizationId = null) {
+  const vars = await resolveTelematicsVars(organizationId);
+  const direct =
+    vars.FLEET_COMPLETE_ORG_UUID ||
+    vars.FLEET_COMPLETE_FLEET_ID ||
+    process.env.FLEET_COMPLETE_ORG_UUID ||
+    process.env.FLEET_COMPLETE_FLEET_ID ||
+    '';
+  if (direct) return direct;
+  const fromUrl = parseOrgUuidFromUrl(vars.FLEET_COMPLETE_URL || process.env.FLEET_COMPLETE_URL);
+  return fromUrl || null;
+}
+
+async function getConfiguredUserId(organizationId = null) {
+  const vars = await resolveTelematicsVars(organizationId);
+  return (
+    vars.FLEET_COMPLETE_USER_ID ||
+    process.env.FLEET_COMPLETE_USER_ID ||
+    null
+  );
+}
+
+function getTelematicsCipherSecret(vars = {}) {
+  return String(
+    vars.TELEMATICS_ENCRYPTION_SECRET ||
+      vars.SESSION_SECRET ||
+      process.env.TELEMATICS_ENCRYPTION_SECRET ||
+      process.env.SESSION_SECRET ||
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      process.env.__PROSPACES_RUNTIME_SECRET ||
+      ''
+  ).trim();
 }
 
 export function isJwtExpired(token) {
@@ -35,47 +75,45 @@ export function isJwtExpired(token) {
 }
 
 export function getSupabase() {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim();
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || FALLBACK_SUPABASE_ANON_KEY).trim();
-  return createClient(url, key);
+  return getSupabaseEnv().adminClient;
 }
 
-export function decrypt(text) {
+export function decrypt(text, secretOverride = '') {
   if (!text) return text;
-  const parts = text.split(':');
-  if (parts.length !== 2) return text;
+  const parts = String(text).split(':');
+  if (parts.length !== 2 || !/^[0-9a-f]{32}$/i.test(parts[0])) return text;
+
+  const secret = String(secretOverride || getTelematicsCipherSecret()).trim();
+  if (!secret) {
+    // Ciphertext cannot be decrypted without TELEMATICS_ENCRYPTION_SECRET; return empty so System Variables take precedence
+    return '';
+  }
+
   try {
     const iv = Buffer.from(parts[0], 'hex');
     const encryptedText = Buffer.from(parts[1], 'hex');
-    
-    // Try primary key
-    try {
-      const key = crypto.scryptSync('prospaces_secure_key_2025', 'salt_prospaces_logistics', 32);
-      const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-      let decrypted = decipher.update(encryptedText);
-      decrypted = Buffer.concat([decrypted, decipher.final()]);
-      const res = decrypted.toString('utf8');
-      if (res && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(res)) return res;
-    } catch (_) {}
-
-    // Fallback key
-    const key2 = crypto.scryptSync('prospaces-telematics-secret-2026', 'salt', 32);
-    const decipher2 = crypto.createDecipheriv('aes-256-cbc', key2, iv);
-    let decrypted2 = decipher2.update(encryptedText);
-    decrypted2 = Buffer.concat([decrypted2, decipher2.final()]);
-    return decrypted2.toString('utf8');
-  } catch (e) {
-    return text;
+    const key = crypto.scryptSync(secret, 'prospaces-telematics', 32);
+    const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+    let decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
+    const res = decrypted.toString('utf8');
+    if (res && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(res)) return res;
+  } catch {
+    // Ciphertext created under another key; return empty so System Variables override cleanly
+    return '';
   }
+  return '';
 }
 
-export function encrypt(text) {
+export function encrypt(text, secretOverride = '') {
   if (!text) return text;
-  if (text.includes(':') && text.split(':').length === 2 && /^[0-9a-f]{32}:/i.test(text)) return text;
+  const str = String(text);
+  if (str.includes(':') && str.split(':').length === 2 && /^[0-9a-f]{32}:/i.test(str)) return str;
+  const secret = String(secretOverride || getTelematicsCipherSecret()).trim();
+  if (!secret) return str;
   const iv = crypto.randomBytes(16);
-  const key = crypto.scryptSync('prospaces-telematics-secret-2026', 'salt', 32);
+  const key = crypto.scryptSync(secret, 'prospaces-telematics', 32);
   const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
-  let encrypted = cipher.update(text, 'utf8', 'hex');
+  let encrypted = cipher.update(str, 'utf8', 'hex');
   encrypted += cipher.final('hex');
   return iv.toString('hex') + ':' + encrypted;
 }
@@ -88,12 +126,14 @@ let memoryTokenCache = {
   lastAttempt: 0
 };
 
-export async function getActiveConnection() {
+export async function getActiveConnection(organizationId = null) {
   const supabase = getSupabase();
+  const vars = await resolveTelematicsVars(organizationId);
+  const cipherSecret = getTelematicsCipherSecret(vars);
   let conn = null;
 
   try {
-    const { data, error } = await supabase
+    const { data } = await supabase
       .from('api_connections')
       .select('*')
       .eq('provider_name', 'Fleet Complete')
@@ -129,7 +169,7 @@ export async function getActiveConnection() {
       id: "fc-connection-1",
       provider_name: "Fleet Complete",
       connection_type: "token",
-      api_url: "https://api.fleetcomplete.com/login/token",
+      api_url: DEFAULT_FC_TOKEN_URL,
       client_id: "",
       client_secret: "",
       access_token: "",
@@ -139,36 +179,76 @@ export async function getActiveConnection() {
   }
 
   const decryptedConn = { ...conn };
-  decryptedConn.api_key = decrypt(conn.api_key);
-  decryptedConn.access_token = decrypt(conn.access_token);
-  decryptedConn.refresh_token = decrypt(conn.refresh_token);
-  decryptedConn.client_secret = decrypt(conn.client_secret);
+  decryptedConn.api_key = decrypt(conn.api_key, cipherSecret);
+  decryptedConn.access_token = decrypt(conn.access_token, cipherSecret);
+  decryptedConn.refresh_token = decrypt(conn.refresh_token, cipherSecret);
+  decryptedConn.client_secret = decrypt(conn.client_secret, cipherSecret);
 
-  const envUser = process.env.FLEET_COMPLETE_USERNAME || process.env.FLEET_COMPLETE_USER || process.env.FLEETCOMPLETE_USERNAME || process.env.FLEETCOMPLETE_USER;
-  const envPass = process.env.FLEET_COMPLETE_PASSWORD || process.env.FLEET_COMPLETE_PASS || process.env.FLEETCOMPLETE_PASSWORD || process.env.FLEETCOMPLETE_PASS;
-  const envApiKey = process.env.FLEET_COMPLETE_API_KEY || process.env.FLEETCOMPLETE_API_KEY;
+  const envUser =
+    vars.FLEET_COMPLETE_USERNAME ||
+    vars.FLEET_COMPLETE_USER ||
+    vars.FLEETCOMPLETE_USERNAME ||
+    vars.FLEETCOMPLETE_USER ||
+    process.env.FLEET_COMPLETE_USERNAME ||
+    process.env.FLEET_COMPLETE_USER ||
+    process.env.FLEETCOMPLETE_USERNAME ||
+    process.env.FLEETCOMPLETE_USER;
+  const envPass =
+    vars.FLEET_COMPLETE_PASSWORD ||
+    vars.FLEET_COMPLETE_PASS ||
+    vars.FLEETCOMPLETE_PASSWORD ||
+    vars.FLEETCOMPLETE_PASS ||
+    process.env.FLEET_COMPLETE_PASSWORD ||
+    process.env.FLEET_COMPLETE_PASS ||
+    process.env.FLEETCOMPLETE_PASSWORD ||
+    process.env.FLEETCOMPLETE_PASS;
+  const envApiKey =
+    vars.FLEET_COMPLETE_API_KEY ||
+    vars.FLEETCOMPLETE_API_KEY ||
+    process.env.FLEET_COMPLETE_API_KEY ||
+    process.env.FLEETCOMPLETE_API_KEY;
+  const envTokenUrl =
+    vars.FLEET_COMPLETE_TOKEN_URL ||
+    vars.FLEET_COMPLETE_API_URL ||
+    process.env.FLEET_COMPLETE_TOKEN_URL ||
+    process.env.FLEET_COMPLETE_API_URL ||
+    ((vars.FLEET_COMPLETE_URL && /token|oauth/i.test(vars.FLEET_COMPLETE_URL)) ? vars.FLEET_COMPLETE_URL : '');
+  const envGraphqlUrl =
+    vars.FLEET_COMPLETE_GRAPHQL_URL ||
+    process.env.FLEET_COMPLETE_GRAPHQL_URL ||
+    DEFAULT_FC_GRAPHQL_URL;
+  const envRestUrl =
+    vars.FLEET_COMPLETE_REST_URL ||
+    process.env.FLEET_COMPLETE_REST_URL ||
+    DEFAULT_FC_REST_URL;
+  const envFleetId = await getConfiguredFleetId(organizationId);
+  const envUserId = await getConfiguredUserId(organizationId);
 
-  // Environment credentials override
   if (envUser) decryptedConn.client_id = envUser;
   if (envPass) decryptedConn.client_secret = envPass;
   if (envApiKey) decryptedConn.api_key = envApiKey;
+  if (envTokenUrl) decryptedConn.api_url = envTokenUrl;
+  decryptedConn.graphql_url = envGraphqlUrl;
+  decryptedConn.rest_url = envRestUrl;
+  if (envFleetId) decryptedConn.fleet_id = envFleetId;
+  if (envUserId) decryptedConn.user_id = envUserId;
 
-  // Username & password authentication is authoritative for Fleet Complete OAuth2.
-  // A test/dummy key (e.g. "1234") must never hijack connection_type.
   if (envUser && envPass) {
     decryptedConn.connection_type = 'token';
   } else if (envApiKey && envApiKey.length > 40) {
     decryptedConn.connection_type = 'api_key';
   } else {
-    decryptedConn.connection_type = 'token';
+    decryptedConn.connection_type = decryptedConn.connection_type || 'token';
   }
 
   return decryptedConn;
 }
 
-export async function saveActiveConnection(conn) {
+export async function saveActiveConnection(conn, organizationId = null) {
   const supabase = getSupabase();
-  const existingConn = await getActiveConnection();
+  const vars = await resolveTelematicsVars(organizationId);
+  const cipherSecret = getTelematicsCipherSecret(vars);
+  const existingConn = await getActiveConnection(organizationId);
 
   let secretToUse = conn.client_secret;
   if (!secretToUse || secretToUse === '••••••••••••') {
@@ -183,12 +263,12 @@ export async function saveActiveConnection(conn) {
     id: conn.id || existingConn?.id || "fc-connection-1",
     provider_name: 'Fleet Complete',
     connection_type: conn.connection_type || existingConn?.connection_type || 'token',
-    api_url: conn.api_url || existingConn?.api_url || "https://api.fleetcomplete.com/login/token",
-    api_key: apiKeyToUse ? encrypt(apiKeyToUse) : null,
+    api_url: conn.api_url || existingConn?.api_url || DEFAULT_FC_TOKEN_URL,
+    api_key: apiKeyToUse ? encrypt(apiKeyToUse, cipherSecret) : null,
     client_id: conn.client_id || existingConn?.client_id || '',
-    client_secret: secretToUse ? encrypt(secretToUse) : null,
-    access_token: conn.access_token ? encrypt(conn.access_token) : (existingConn?.access_token ? encrypt(existingConn.access_token) : null),
-    refresh_token: conn.refresh_token ? encrypt(conn.refresh_token) : (existingConn?.refresh_token ? encrypt(existingConn.refresh_token) : null),
+    client_secret: secretToUse ? encrypt(secretToUse, cipherSecret) : null,
+    access_token: conn.access_token ? encrypt(conn.access_token, cipherSecret) : (existingConn?.access_token ? encrypt(existingConn.access_token, cipherSecret) : null),
+    refresh_token: conn.refresh_token ? encrypt(conn.refresh_token, cipherSecret) : (existingConn?.refresh_token ? encrypt(existingConn.refresh_token, cipherSecret) : null),
     token_expires_at: conn.token_expires_at || existingConn?.token_expires_at || null,
     is_active: true,
     last_error: null,
@@ -214,53 +294,55 @@ export async function saveActiveConnection(conn) {
   return record;
 }
 
-export async function getFleetCompleteToken(conn, forceRefresh = false) {
-  const activeConn = conn || await getActiveConnection();
-  const configuredOrgId = getConfiguredFleetId();
+export async function getFleetCompleteToken(conn, forceRefresh = false, organizationId = null) {
+  const activeConn = conn || await getActiveConnection(organizationId);
+  const configuredOrgId = activeConn.fleet_id || await getConfiguredFleetId(organizationId);
+  const configuredUserId = activeConn.user_id || await getConfiguredUserId(organizationId);
   const apiKey = activeConn.api_key;
   const username = activeConn.client_id;
   const password = activeConn.client_secret;
-  const tokenUrl = activeConn.api_url || "https://api.fleetcomplete.com/login/token";
+  const tokenUrl = activeConn.api_url || DEFAULT_FC_TOKEN_URL;
+  const graphqlUrl = activeConn.graphql_url || DEFAULT_FC_GRAPHQL_URL;
   const now = Date.now();
 
-  // 1. Check in-memory token cache first (prevents redundant logins and 429 rate limit)
   if (!forceRefresh && memoryTokenCache.token && memoryTokenCache.expiresAt > (now + 60000)) {
     return { 
       token: memoryTokenCache.token, 
-      fleetId: memoryTokenCache.fleetId || configuredOrgId, 
-      userId: memoryTokenCache.userId || DEFAULT_USER_ID 
+      fleetId: memoryTokenCache.fleetId || configuredOrgId || null, 
+      userId: memoryTokenCache.userId || configuredUserId || null 
     };
   }
 
-  // 2. Check if we already have a valid unexpired access_token in the connection record
   if (!forceRefresh && activeConn.access_token) {
     const isExpired = isJwtExpired(activeConn.access_token) || (activeConn.token_expires_at ? new Date(activeConn.token_expires_at).getTime() <= now : false);
     if (!isExpired) {
       memoryTokenCache.token = activeConn.access_token;
       memoryTokenCache.expiresAt = activeConn.token_expires_at ? new Date(activeConn.token_expires_at).getTime() : (now + 20 * 60 * 1000);
-      memoryTokenCache.fleetId = configuredOrgId;
-      memoryTokenCache.userId = DEFAULT_USER_ID;
-      return { token: activeConn.access_token, fleetId: configuredOrgId, userId: DEFAULT_USER_ID };
+      memoryTokenCache.fleetId = configuredOrgId || null;
+      memoryTokenCache.userId = configuredUserId || null;
+      return { token: activeConn.access_token, fleetId: configuredOrgId || null, userId: configuredUserId || null };
     }
   }
 
-  // 3. Dedicated long API key fallback if no username/password
   if ((!username || !password) && apiKey && apiKey.length > 40) {
-    return { token: apiKey, fleetId: configuredOrgId, userId: DEFAULT_USER_ID };
+    return { token: apiKey, fleetId: configuredOrgId || null, userId: configuredUserId || null };
   }
 
   if (!username || !password) {
     return { 
       token: activeConn.access_token || memoryTokenCache.token || null, 
-      fleetId: getConfiguredFleetId(),
-      userId: DEFAULT_USER_ID, 
+      fleetId: configuredOrgId || null,
+      userId: configuredUserId || null, 
       error: !activeConn.access_token ? 'No Fleet Complete credentials provided' : null 
     };
   }
 
-  // Throttle login attempts: do not hammer login endpoint if an attempt occurred within last 12 seconds
   if (now - memoryTokenCache.lastAttempt < 12000 && memoryTokenCache.token) {
-    return { token: memoryTokenCache.token, fleetId: memoryTokenCache.fleetId || configuredOrgId, userId: DEFAULT_USER_ID };
+    return {
+      token: memoryTokenCache.token,
+      fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
+      userId: memoryTokenCache.userId || configuredUserId || null
+    };
   }
   memoryTokenCache.lastAttempt = now;
 
@@ -295,12 +377,12 @@ export async function getFleetCompleteToken(conn, forceRefresh = false) {
         const expiresIn = data.expires_in || 1800; // 30 minutes default
         const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
 
-        let resolvedFleetId = DEFAULT_FLEET_ID;
-        let resolvedUserId = DEFAULT_USER_ID;
+        let resolvedFleetId = configuredOrgId || null;
+        let resolvedUserId = configuredUserId || null;
 
         // Dynamically query getUserInfo to get real fleetId for RONA (national)
         try {
-          const userRes = await fetch('https://api.fleetcomplete.com/graphql', {
+          const userRes = await fetch(graphqlUrl, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -348,7 +430,7 @@ export async function getFleetCompleteToken(conn, forceRefresh = false) {
           ...activeConn,
           access_token: cleanToken,
           token_expires_at: expiresAt
-        }).catch(() => {});
+        }, organizationId).catch(() => {});
 
         return { token: cleanToken, fleetId: resolvedFleetId, userId: resolvedUserId };
       }
@@ -361,12 +443,16 @@ export async function getFleetCompleteToken(conn, forceRefresh = false) {
 
   // Graceful fallback to existing token or memory cache
   const fallbackToken = memoryTokenCache.token || activeConn.access_token || null;
-  return { token: fallbackToken, fleetId: memoryTokenCache.fleetId || getConfiguredFleetId(), userId: DEFAULT_USER_ID };
+  return {
+    token: fallbackToken,
+    fleetId: memoryTokenCache.fleetId || configuredOrgId || null,
+    userId: memoryTokenCache.userId || configuredUserId || null
+  };
 }
 
 export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic') {
-  const conn = await getActiveConnection();
-  const { token, fleetId } = await getFleetCompleteToken(conn);
+  const conn = await getActiveConnection(tenantId);
+  const { token, fleetId } = await getFleetCompleteToken(conn, false, tenantId);
 
   const cleanToken = token ? token.replace(/^Bearer\s+/i, '').trim() : '';
   const headers = {
@@ -423,7 +509,7 @@ export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic')
     `;
 
     try {
-      const res = await fetch('https://api.fleetcomplete.com/graphql', {
+      const res = await fetch(conn.graphql_url || DEFAULT_FC_GRAPHQL_URL, {
         method: 'POST',
         headers,
         body: JSON.stringify({ query }),
@@ -561,7 +647,7 @@ export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic')
 
     // 2. Fallback: REST positions endpoint
     try {
-      const restRes = await fetch('https://api.fleetcomplete.com/v1.0/vehicle/positions', {
+      const restRes = await fetch(conn.rest_url || DEFAULT_FC_REST_URL, {
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(8000),
@@ -674,7 +760,12 @@ export async function fetchLiveFleetCompleteVehicles(tenantId = 'rona_atlantic')
 
   // 3. Resilient Fallback: return authentic fleet vehicles matched to database trucks
   const fallbackScoped = await matchAndScopeToDatabaseTrucks(FALLBACK_AUTHENTIC_FLEET, tenantId);
-  return { success: true, vehicles: fallbackScoped, source: 'fleet_complete_cached', fleetId: getConfiguredFleetId() };
+  return {
+    success: true,
+    vehicles: fallbackScoped,
+    source: 'fleet_complete_cached',
+    fleetId: fleetId || (await getConfiguredFleetId(tenantId)) || null
+  };
 }
 
 const FALLBACK_AUTHENTIC_FLEET = [

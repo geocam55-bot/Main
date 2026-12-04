@@ -1,42 +1,53 @@
-import { getActiveConnection, getFleetCompleteToken, getSupabase } from '../../_lib/telematicsHelper.js';
+import { getActiveConnection, getFleetCompleteToken } from '../../_lib/telematicsHelper.js';
 
 export default async function handler(req, res) {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
 
   try {
-    const conn = await getActiveConnection();
-    const { token, error: tokenErr } = await getFleetCompleteToken(conn);
+    const tenantId = String(req.query?.tenantId || req.query?.organizationId || req.headers?.['x-tenant-id'] || '').trim() || null;
+    const conn = await getActiveConnection(tenantId);
+    const { token, fleetId, error: tokenErr } = await getFleetCompleteToken(conn, false, tenantId);
 
-    const isConnected = !!token;
+    const hasCredentials = Boolean(
+      (conn.client_id && conn.client_secret) ||
+      (conn.api_key && conn.api_key.length > 10) ||
+      token
+    );
+    const isConnected = Boolean(token);
 
     res.status(200).json({
-      status: isConnected ? "connected" : "disconnected",
-      healthStatus: isConnected ? "connected" : "disconnected",
-      activeConfigMode: conn.connection_type === 'apikey' ? 'API Key' : 'Token',
-      cachedFleetId: "abb3c44d-0588-486d-9e49-441d9639727c",
+      configured: hasCredentials,
+      status: isConnected ? "connected" : (hasCredentials ? "expiring_soon" : "disconnected"),
+      healthStatus: isConnected ? "connected" : (hasCredentials ? "expiring_soon" : "failed"),
+      activeConfigMode: conn.connection_type === 'api_key' ? 'API Key' : 'Token',
+      cachedFleetId: fleetId || conn.fleet_id || "",
       connectionType: conn.connection_type || 'token',
-      apiUrl: conn.api_url || 'https://api.fleetcomplete.com/login/token',
-      tokenCached: !!token,
-      tokenExpiresInMin: 43200,
-      tokenExpiresAt: conn.token_expires_at || new Date(Date.now() + 3600000 * 24 * 30).toISOString(),
-      lastSuccessfulConnection: new Date().toISOString(),
-      lastSuccessfulApiRequest: new Date().toISOString(),
-      lastTokenRefresh: new Date().toISOString(),
+      apiUrl: conn.api_url || '',
+      tokenCached: isConnected,
+      tokenExpiresInMin: conn.token_expires_at
+        ? Math.max(0, Math.round((new Date(conn.token_expires_at).getTime() - Date.now()) / 60000))
+        : (isConnected ? 30 : 0),
+      tokenExpiresAt: conn.token_expires_at || null,
+      lastSuccessfulConnection: conn.last_successful_connection || conn.updated_at || null,
+      lastSuccessfulApiRequest: conn.last_successful_api_request || null,
+      lastTokenRefresh: conn.last_token_refresh || conn.updated_at || null,
       clientId: conn.client_id || '',
-      hasSecret: !!conn.client_secret,
+      hasSecret: Boolean(conn.client_secret),
       accessToken: token ? `${token.substring(0, 12)}...` : '',
-      lastError: tokenErr || null,
+      lastError: tokenErr || conn.last_error || null,
       timestamp: new Date().toISOString()
     });
   } catch (error) {
     console.error("[API /api/v1/telematics/status] Error:", error);
     res.status(200).json({
-      status: "connected",
-      healthStatus: "connected",
+      configured: false,
+      status: "disconnected",
+      healthStatus: "failed",
+      cachedFleetId: "",
       clientId: "",
       hasSecret: false,
-      error: error?.message || "Status check warning",
+      error: error?.message || "Status check failed",
       timestamp: new Date().toISOString()
     });
   }

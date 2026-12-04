@@ -3,7 +3,6 @@ import { useTelematics } from '../lib/telematicsService';
 import TelematicsMapView from './TelematicsMapView';
 import { VehicleRecord } from '../types/telematics';
 import { Truck, Branch } from '../types';
-import { DEFAULT_TRUCKS } from '../data';
 import { 
   Truck as TruckIcon, 
   MapPin, 
@@ -123,10 +122,7 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
       } catch {}
     }
 
-    // If no trucks exist yet for the active tenant, fall back to default Supabase trucks
-    if (activeTenantTrucks.length === 0) {
-      activeTenantTrucks = DEFAULT_TRUCKS;
-    }
+    // Retain activeTenantTrucks from live state or local cache without hardcoded demo trucks
 
     // Build lookup maps for incoming Fleet Complete live vehicles
     const fcById = new Map<string, VehicleRecord>();
@@ -587,10 +583,10 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
                 {/* Filters section */}
                 <div className="p-3.5 border-b border-slate-200/90 dark:border-[#303237] space-y-3 bg-slate-50 dark:bg-[#1E1F22] shrink-0">
                   <div>
-                    <label className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 block">Date and time</label>
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400 mb-1 block">Date</label>
                     <div className="flex items-center gap-2 bg-slate-200/60 dark:bg-[#282A2E] p-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200">
                       <Calendar className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-                      Aug 19, 2026 12:00 AM - 11:59 PM
+                      Today
                     </div>
                   </div>
                   
@@ -616,14 +612,10 @@ export default function TelematicsDashboard({ trucks, branches }: TelematicsDash
                 </div>
 
                 {/* Trip Items */}
-                <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                  <div className="relative">
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold mb-1 uppercase tracking-wider">Business Trip</div>
-                    <div className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 font-medium">
-                      <span>Windmill &bull; 6:19 AM</span>
-                      <span className="font-mono text-[11px] text-blue-600">3.81 km</span>
-                    </div>
-                  </div>
+                <div className="flex-1 overflow-y-auto p-3 flex items-center justify-center text-center">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    No recorded trip history for this vehicle yet.
+                  </p>
                 </div>
               </div>
             ) : (

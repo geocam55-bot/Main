@@ -2,6 +2,7 @@ import {
   applySecureEnvCorsAndMethodGuard,
   authenticateSecureEnvCaller,
   authorizeScopeAccess,
+  invalidateSystemVariablesCache,
   isMissingTableError,
   normalizeEnvKey,
   normalizeEnvScope,
@@ -88,6 +89,7 @@ export default async function handler(req, res) {
             { onConflict: 'organization_id,setting_key' }
           );
         if (!settingsErr) {
+          invalidateSystemVariablesCache();
           syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
           return res.status(200).json({
             success: true,
@@ -108,6 +110,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ success: false, error: error.message || 'Failed to save tenant variable.' });
       }
 
+      invalidateSystemVariablesCache();
       syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
       return res.status(200).json({
         success: true,
@@ -148,6 +151,7 @@ export default async function handler(req, res) {
           { onConflict: 'setting_key' }
         );
       if (!settingsErr) {
+        invalidateSystemVariablesCache();
         syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
         return res.status(200).json({
           success: true,
@@ -164,6 +168,7 @@ export default async function handler(req, res) {
           key: `system_env_var:${cleanKey}`,
           value: { key: cleanKey, value: cleanVal, description: cleanDesc, updated_at: nowIso }
         });
+        invalidateSystemVariablesCache();
         syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
         return res.status(200).json({
           success: true,
@@ -180,6 +185,7 @@ export default async function handler(req, res) {
             key: `system_env_var:${cleanKey}`,
             value: { key: cleanKey, value: cleanVal, description: cleanDesc, updated_at: nowIso }
           });
+          invalidateSystemVariablesCache();
           syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
           return res.status(200).json({
             success: true,
@@ -199,6 +205,7 @@ export default async function handler(req, res) {
       });
     } catch {}
 
+    invalidateSystemVariablesCache();
     syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
     return res.status(200).json({
       success: true,

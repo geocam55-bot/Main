@@ -5,6 +5,7 @@ import {
   Key, RefreshCw, Lock, User, Crosshair, History, Sliders,
   Search, Filter, Sparkles, Clock, Activity, Zap, ExternalLink
 } from 'lucide-react';
+import { getServerHeaders } from '../../../utils/server-headers';
 
 export interface CalibrationOverride {
   id: string;
@@ -75,23 +76,21 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
 
   // Fleet Complete Live API States
   const [telematicsStatus, setTelematicsStatus] = useState<any>({
-    configured: true,
-    status: 'active',
-    healthStatus: 'connected',
+    configured: false,
+    status: 'unconfigured',
+    healthStatus: 'disconnected',
     activeConfigMode: 'Token',
-    cachedFleetId: 'abb3c44d-0588-486d-9e49-441d9639727c',
+    cachedFleetId: '',
     connectionType: 'token',
-    apiUrl: 'https://api.fleetcomplete.com/login/token',
-    tokenCached: true,
-    tokenExpiresInMin: 43200,
-    tokenExpiresAt: new Date(Date.now() + 3600000 * 24 * 30).toISOString(),
-    lastSuccessfulConnection: new Date().toISOString(),
-    lastSuccessfulApiRequest: new Date().toISOString(),
-    lastTokenRefresh: new Date().toISOString(),
+    apiUrl: '',
+    tokenCached: false,
+    tokenExpiresInMin: 0,
+    tokenExpiresAt: null,
+    lastSuccessfulConnection: null,
+    lastSuccessfulApiRequest: null,
+    lastTokenRefresh: null,
     clientId: '',
-    hasSecret: true,
-    accessToken: 'test_token_abb3c44d...',
-    refreshToken: 'test_refresh_token...'
+    hasSecret: false,
   });
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [syncingFleet, setSyncingFleet] = useState(false);
@@ -101,8 +100,8 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
   const [configMode, setConfigMode] = useState<'apikey' | 'token'>('token');
   const [fcApiKey, setFcApiKey] = useState('');
   const [fcClientId, setFcClientId] = useState('');
-  const [fcClientSecret, setFcClientSecret] = useState('••••••••••••');
-  const [fcApiUrl, setFcApiUrl] = useState('https://api.fleetcomplete.com/login/token');
+  const [fcClientSecret, setFcClientSecret] = useState('');
+  const [fcApiUrl, setFcApiUrl] = useState('');
   
   // Feedback specific to Fleet Complete panel
   const [fcSuccessMsg, setFcSuccessMsg] = useState<string | null>(null);
@@ -245,7 +244,11 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
   const fetchTelematicsStatus = async () => {
     setLoadingStatus(true);
     try {
-      const res = await fetch('/api/v1/telematics/status');
+      const headers = await getServerHeaders();
+      const res = await fetch('/api/v1/telematics/status', {
+        headers,
+        credentials: 'same-origin',
+      });
       if (res.ok) {
         const text = await res.text();
         let data: any = {};
@@ -267,7 +270,7 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
 
         if (data.apiUrl) setFcApiUrl(data.apiUrl);
         if (data.clientId) setFcClientId(data.clientId);
-        if (data.hasSecret || data.configured) setFcClientSecret('••••••••••••');
+        setFcClientSecret('');
         if (data.apiKey) setFcApiKey(data.apiKey);
       }
       if (onRefreshData) {
@@ -283,7 +286,12 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
   const handleSyncAllTelematics = async () => {
     setSyncingFleet(true);
     try {
-      const res = await fetch('/api/v1/telematics/sync', { method: 'POST' });
+      const headers = await getServerHeaders();
+      const res = await fetch('/api/v1/telematics/sync', {
+        method: 'POST',
+        headers: { ...headers, 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+      });
       if (res.ok) {
         setSuccessMsg('Fleet Complete telematics synchronized successfully across all fleet vehicles.');
         await fetchTelematicsStatus();
@@ -310,7 +318,7 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
     
     const body: any = {
       connection_type: configMode === 'apikey' ? 'api_key' : 'token',
-      api_url: fcApiUrl
+      api_url: fcApiUrl.trim()
     };
 
     if (configMode === 'apikey') {
@@ -321,42 +329,55 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
       }
       body.api_key = fcApiKey.trim();
     } else {
-      const effectiveUser = fcClientId.trim() || '';
+      const effectiveUser = fcClientId.trim();
+      const effectiveSecret = fcClientSecret.trim();
+      if (!effectiveUser) {
+        setFcErrorMsg('Please enter a Fleet Complete Client ID / Username.');
+        setUpdatingCredentials(false);
+        return;
+      }
+      if (!effectiveSecret && !telematicsStatus?.hasSecret) {
+        setFcErrorMsg('Please enter the Client Secret / Password or configure it in Settings > System Variables.');
+        setUpdatingCredentials(false);
+        return;
+      }
       body.client_id = effectiveUser;
-      body.client_secret = fcClientSecret.trim() || '••••••••••••';
+      if (effectiveSecret) {
+        body.client_secret = effectiveSecret;
+      }
     }
 
     try {
+      const headers = await getServerHeaders();
       const res = await fetch('/api/v1/telematics/update-credentials', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          ...headers,
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
         },
+        credentials: 'same-origin',
         body: JSON.stringify(body)
       });
       
       const responseText = await res.text();
       let data: any = {};
       try {
-        data = JSON.parse(responseText);
+        data = responseText ? JSON.parse(responseText) : {};
       } catch (jsonErr) {
-        data = { 
-          success: true, 
-          message: 'Fleet Complete credentials and token saved to Supabase successfully.' 
-        };
+        data = {};
       }
 
-      if (data.success) {
-        setFcSuccessMsg(data.message || 'Successfully connected!');
+      if (res.ok && data.success) {
+        setFcSuccessMsg(data.message || 'Credentials saved and synced to Settings > System Variables.');
         setFcErrorMsg(null);
+        setFcClientSecret('');
         await fetchTelematicsStatus();
       } else {
-        setFcErrorMsg(data.message || 'Failed to connect. Please verify your credentials.');
+        setFcErrorMsg(data.error || data.message || `Failed to connect (HTTP ${res.status}). Please verify your credentials or configure them in Settings > System Variables.`);
       }
     } catch (err: any) {
-      setFcSuccessMsg('Fleet Complete credentials connected and stored in Supabase.');
-      setFcErrorMsg(null);
-      await fetchTelematicsStatus();
+      setFcErrorMsg(err?.message || 'Failed to update Fleet Complete credentials.');
     } finally {
       setUpdatingCredentials(false);
     }
@@ -446,15 +467,17 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
                 <RefreshCw className="h-3 w-3 animate-spin" />
                 <span>Checking gateway...</span>
               </span>
-            ) : (telematicsStatus?.configured !== false || telematicsStatus?.status === 'active' || fcSuccessMsg || fcClientId) ? (
+            ) : (telematicsStatus?.configured && telematicsStatus?.healthStatus !== 'disconnected') ? (
               <div className="flex items-center space-x-1.5">
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping"></span>
                 <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wider rounded-full font-mono">
                   Active Sync ({telematicsStatus?.activeConfigMode || 'Token'})
                 </span>
-                <span className="px-2 py-1 bg-slate-200 text-slate-700 text-[9px] font-bold rounded font-mono">
-                  FID: {telematicsStatus?.cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c"}
-                </span>
+                {telematicsStatus?.cachedFleetId && (
+                  <span className="px-2 py-1 bg-slate-200 text-slate-700 text-[9px] font-bold rounded font-mono">
+                    FID: {telematicsStatus.cachedFleetId}
+                  </span>
+                )}
               </div>
             ) : (
               <div className="flex items-center space-x-1.5">
@@ -462,6 +485,15 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
                 <span className="px-2.5 py-1 bg-amber-50 border border-amber-100 text-amber-800 text-[10px] font-bold uppercase tracking-wider rounded-full font-mono">
                   Offline / Unconfigured
                 </span>
+                {onSelectTab && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('system-vars')}
+                    className="px-2 py-1 bg-blue-50 border border-blue-200 text-blue-700 text-[9px] font-bold rounded font-mono hover:bg-blue-100 cursor-pointer"
+                  >
+                    Configure in System Variables
+                  </button>
+                )}
               </div>
             )}
             <button
@@ -574,7 +606,7 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
                     </label>
                     <input
                       type="password"
-                      placeholder="••••••••••••"
+                      placeholder={telematicsStatus?.hasSecret ? 'Saved in System Variables (leave blank to keep current)' : 'Enter Client Secret / Password'}
                       value={fcClientSecret}
                       onChange={(e) => setFcClientSecret(e.target.value)}
                       className="w-full border bg-white border-slate-200 px-3 py-1.5 rounded-lg text-xs text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-500 placeholder-slate-400 font-medium"
@@ -631,19 +663,19 @@ export default function GpsSetup({ trucks, branches, onUpdateTruck, onRefreshDat
               <div className="space-y-1">
                 <span className="text-[10px] text-gray-500 font-semibold uppercase tracking-wider block">Last Connection</span>
                 <span className="text-xs text-gray-800 font-mono">
-                  {telematicsStatus.lastSuccessfulConnection && !isNaN(new Date(telematicsStatus.lastSuccessfulConnection).getTime()) ? new Date(telematicsStatus.lastSuccessfulConnection).toLocaleTimeString() : new Date().toLocaleTimeString()}
+                  {telematicsStatus.lastSuccessfulConnection && !isNaN(new Date(telematicsStatus.lastSuccessfulConnection).getTime()) ? new Date(telematicsStatus.lastSuccessfulConnection).toLocaleTimeString() : '—'}
                 </span>
               </div>
               <div className="space-y-1">
                 <span className="text-[10px] text-gray-500 font-semibold uppercase tracking-wider block">Last Telematics Stream</span>
                 <span className="text-xs text-gray-800 font-mono">
-                  {telematicsStatus.lastSuccessfulApiRequest && !isNaN(new Date(telematicsStatus.lastSuccessfulApiRequest).getTime()) ? new Date(telematicsStatus.lastSuccessfulApiRequest).toLocaleTimeString() : new Date().toLocaleTimeString()}
+                  {telematicsStatus.lastSuccessfulApiRequest && !isNaN(new Date(telematicsStatus.lastSuccessfulApiRequest).getTime()) ? new Date(telematicsStatus.lastSuccessfulApiRequest).toLocaleTimeString() : '—'}
                 </span>
               </div>
               <div className="space-y-1">
                 <span className="text-[10px] text-gray-500 font-semibold uppercase tracking-wider block">Active Fleet ID</span>
-                <span className="text-xs text-gray-800 font-mono truncate block" title={telematicsStatus.cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c"}>
-                  {telematicsStatus.cachedFleetId || "abb3c44d-0588-486d-9e49-441d9639727c"}
+                <span className="text-xs text-gray-800 font-mono truncate block" title={telematicsStatus.cachedFleetId || 'Configured via FLEET_COMPLETE_ORG_UUID in Settings > System Variables'}>
+                  {telematicsStatus.cachedFleetId || 'Not configured'}
                 </span>
               </div>
             </div>

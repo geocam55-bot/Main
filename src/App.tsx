@@ -73,9 +73,7 @@ const TrackingRedirect = lazyNamed(() => import('./components/TrackingRedirect')
 const PublicQuoteView = lazyNamed(() => import('./components/PublicQuoteView'), 'PublicQuoteView');
 const PromoSlideshow = lazyNamed(() => import('./components/PromoSlideshow'), 'PromoSlideshow');
 const FaviconGenerator = lazyNamed(() => import('./components/FaviconGenerator'), 'FaviconGenerator');
-const LandingPageDebug = lazyNamed(() => import('./components/LandingPageDebug'), 'LandingPageDebug');
 const LandingPageDiagnostic = lazyNamed(() => import('./components/marketing/LandingPageDiagnostic'), 'LandingPageDiagnostic');
-const LandingPageDiagnosticTest = lazyNamed(() => import('./components/marketing/LandingPageDiagnosticTest'), 'LandingPageDiagnosticTest');
 
 const Dashboard = lazyNamed(() => import('./components/Dashboard'), 'Dashboard');
 const MainPanels = lazyNamed(() => import('./components/MainPanels'), 'MainPanels');
@@ -253,9 +251,7 @@ function getPublicRoute(): React.ReactElement | null {
   if (urlParams.get('view') === 'promo') return <PromoSlideshow />;
   if (urlParams.get('view') === 'public-quote') return <PublicQuoteView />;
   if (urlParams.get('view') === 'favicon-generator') return <FaviconGenerator />;
-  if (urlParams.get('view') === 'landing-page-debug') return <LandingPageDebug />;
   if (urlParams.get('view') === 'landing-page-diagnostic') return <LandingPageDiagnostic />;
-  if (urlParams.get('view') === 'landing-page-diagnostic-test') return <LandingPageDiagnosticTest />;
   if (urlParams.get('view') === 'member-login' || path === '/member-login') return null; // handled in main App flow
   if (urlParams.get('view') === 'privacy-policy' || path === '/privacy-policy') return <PrivacyPolicy />;
   if (urlParams.get('view') === 'terms-of-service' || path === '/terms-of-service') return <TermsOfService />;

@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { DeliveryRecord, Truck, Branch, User, Tenant, userHasRole } from './types';
-import { TENANTS, DEFAULT_BRANCHES, DEFAULT_TRUCKS, DEFAULT_USERS, DEFAULT_DELIVERIES } from './data';
+import { TENANTS } from './data';
 import { 
   getFrontendSupabase, 
   initializeFrontendSupabase,
@@ -24,25 +24,8 @@ import {
   deserializeType,
   serializeToType
 } from './lib/supabaseClient';
-import Dashboard from './components/Dashboard';
 import { isTruckAssignedToBranch } from './lib/mapHelpers';
-import LiveDashboard from './components/LiveDashboard';
-import ScanStation from './components/ScanStation';
-import DeliveryQueue from './components/DeliveryQueue';
-import ArchitectureView from './components/ArchitectureView';
-import FleetSetup from './components/FleetSetup';
-import StoresSetup from './components/StoresSetup';
-import UsersSetup from './components/UsersSetup';
-import LoginScreen from './components/LoginScreen';
-import LandingPage from './components/LandingPage';
-import SuperAdminTenantsView from './components/SuperAdminTenantsView';
-import UserProfileModal, { renderUserAvatarHelper } from './components/UserProfileModal';
-import GpsSetup from './components/GpsSetup';
-import EnterpriseHub from './components/EnterpriseHub';
-import TelematicsDashboard from './components/TelematicsDashboard';
-import DriverMobileApp from './components/DriverMobileApp';
-import DriverTruckSelectModal from './components/DriverTruckSelectModal';
-import { CargoManifestReport } from './components/CargoManifestReport';
+import { renderUserAvatarHelper } from './lib/avatarHelper';
 import { FLEET_COMPLETE_TRUCKS } from './truckSpecs';
 import { rolloverUncompletedDeliveries } from './lib/schedulingUtils';
 import { extractVehicleNumber } from './lib/mapHelpers';
@@ -53,10 +36,29 @@ import {
   Compass, Sparkles, Activity, Menu, X, Settings, Calendar as CalendarIcon, Building2, Radio,
   Sun, Moon, Monitor, Palette, ExternalLink, Package, FileText
 } from 'lucide-react';
-import CustomerTrackingPortal from '../CustomerTrackingPortal';
 import { useTheme, type ThemeMode } from '../ThemeProvider';
 import { PROSPACES_LOGISTICS_LOGO, PROSPACES_LOGISTICS_LOGO_DARK, LOGO_BASE64 } from '../LogoBase64';
 import { getAppSessionToken, clearAppSessionToken } from '../../utils/server-headers';
+
+const LiveDashboard = lazy(() => import('./components/LiveDashboard'));
+const ScanStation = lazy(() => import('./components/ScanStation'));
+const DeliveryQueue = lazy(() => import('./components/DeliveryQueue'));
+const ArchitectureView = lazy(() => import('./components/ArchitectureView'));
+const FleetSetup = lazy(() => import('./components/FleetSetup'));
+const StoresSetup = lazy(() => import('./components/StoresSetup'));
+const UsersSetup = lazy(() => import('./components/UsersSetup'));
+const LoginScreen = lazy(() => import('./components/LoginScreen'));
+const LandingPage = lazy(() => import('./components/LandingPage'));
+const SuperAdminTenantsView = lazy(() => import('./components/SuperAdminTenantsView'));
+const UserProfileModal = lazy(() => import('./components/UserProfileModal'));
+const GpsSetup = lazy(() => import('./components/GpsSetup'));
+const EnterpriseHub = lazy(() => import('./components/EnterpriseHub'));
+const TelematicsDashboard = lazy(() => import('./components/TelematicsDashboard'));
+const DriverMobileApp = lazy(() => import('./components/DriverMobileApp'));
+const DriverTruckSelectModal = lazy(() => import('./components/DriverTruckSelectModal'));
+const CargoManifestReport = lazy(() => import('./components/CargoManifestReport').then(m => ({ default: m.CargoManifestReport })));
+const CustomerTrackingPortal = lazy(() => import('../CustomerTrackingPortal'));
+const EnvironmentSettingsPanel = lazy(() => import('../settings/EnvironmentSettingsPanel').then(m => ({ default: m.EnvironmentSettingsPanel })));
 
 const prospacesLogo = PROSPACES_LOGISTICS_LOGO || '/logistics-logo.png';
 const prospacesLogoDark = PROSPACES_LOGISTICS_LOGO_DARK || '/logistics-logo-dark.png';
@@ -471,13 +473,13 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
             ? "SUPER_ADMIN"
             : ((crmUser.role === 'admin' || crmUser.role === 'Admin' || isCrmGeorge) ? "Admin" : (crmUser.role || "User"));
           const autoUser: User = {
-            id: crmUser.id || "USR-57008",
-            name: crmUser.full_name || crmUser.name || (crmUser.email ? crmUser.email.split('@')[0] : "George Campbell"),
-            email: crmUser.email || "george.campbell@ronaatlantic.ca",
+            id: crmUser.id,
+            name: crmUser.full_name || crmUser.name || (crmUser.email ? crmUser.email.split('@')[0] : ''),
+            email: crmUser.email || '',
             role: autoUserRole as any,
-            phone: crmUser.phone || "(902) 555-0199",
+            phone: crmUser.phone || '',
             status: "Active",
-            associatedStoreId: "DC-WINAMILL"
+            associatedStoreId: crmUser.associatedStoreId || ''
           };
           localStorage.setItem('prospaces_active_user', JSON.stringify(autoUser));
           return autoUser;
@@ -533,7 +535,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       const cached = localStorage.getItem(`prospaces_deliveries_tenant_${tid}`);
       if (cached) return JSON.parse(cached);
     } catch {}
-    return DEFAULT_DELIVERIES;
+    return [];
   });
   const [trucks, setTrucks] = useState<Truck[]>(() => {
     try {
@@ -541,7 +543,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       const cached = localStorage.getItem(`prospaces_trucks_tenant_${tid}`);
       if (cached) return JSON.parse(cached);
     } catch {}
-    return DEFAULT_TRUCKS;
+    return [];
   });
   const [branches, setBranches] = useState<Branch[]>(() => {
     try {
@@ -549,7 +551,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       const cached = localStorage.getItem(`prospaces_branches_tenant_${tid}`);
       if (cached) return JSON.parse(cached);
     } catch {}
-    return DEFAULT_BRANCHES;
+    return [];
   });
   const [users, setUsers] = useState<User[]>(() => {
     try {
@@ -557,7 +559,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       const cached = localStorage.getItem(`prospaces_users_tenant_${tid}`);
       if (cached) return JSON.parse(cached);
     } catch {}
-    return DEFAULT_USERS;
+    return [];
   });
   const [isFleetDropdownOpen, setIsFleetDropdownOpen] = useState(false);
 
@@ -877,10 +879,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   const handleLoginSuccess = (tenant: Tenant, user: User) => {
     // Populate immediately with cached tenant state if available, or defaults, so UI never flashes 0 Regs • 0 Vehs
     const tid = tenant?.id || 'rona_atlantic';
-    let initialBranches = DEFAULT_BRANCHES;
-    let initialTrucks = DEFAULT_TRUCKS;
-    let initialUsers = DEFAULT_USERS;
-    let initialDeliveries = DEFAULT_DELIVERIES;
+    let initialBranches: Branch[] = [];
+    let initialTrucks: Truck[] = [];
+    let initialUsers: User[] = [];
+    let initialDeliveries: DeliveryRecord[] = [];
 
     try {
       const cachedB = localStorage.getItem(`prospaces_branches_tenant_${tid}`);
@@ -1602,10 +1604,10 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         if (data.supabaseActive) {
           // Populate React state directly from live Supabase Tables and filter out recently deleted IDs
           const rawDeliveries = (data.deliveries || []).filter((d: any) => !recentlyDeletedIdsRef.current.has(d.id));
-          const serverTrucks = Array.isArray(data.trucks) ? data.trucks : DEFAULT_TRUCKS;
+          const serverTrucks = Array.isArray(data.trucks) ? data.trucks : [];
           const filteredTrucks = serverTrucks.filter((t: any) => !recentlyDeletedIdsRef.current.has(t.id));
-          const filteredBranches = (data.branches && data.branches.length > 0 ? data.branches : DEFAULT_BRANCHES).filter((b: any) => !recentlyDeletedIdsRef.current.has(b.id));
-          const filteredUsers = (data.users && data.users.length > 0 ? data.users : DEFAULT_USERS).filter((u: any) => !recentlyDeletedIdsRef.current.has(u.id));
+          const filteredBranches = (data.branches || []).filter((b: any) => !recentlyDeletedIdsRef.current.has(b.id));
+          const filteredUsers = (data.users || []).filter((u: any) => !recentlyDeletedIdsRef.current.has(u.id));
 
           // Auto-rollover uncompleted past deliveries to the first available slot in the next day
           const { updatedDeliveries: filteredDeliveries, movedCount } = rolloverUncompletedDeliveries(rawDeliveries, filteredBranches);
@@ -1719,36 +1721,32 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           const parsedCachedTrucks = cachedTrucks ? JSON.parse(cachedTrucks) : [];
           const availableTrucks = (Array.isArray(data.trucks) && data.trucks.length > 0)
             ? data.trucks
-            : (Array.isArray(parsedCachedTrucks) && parsedCachedTrucks.length > 0 ? parsedCachedTrucks : DEFAULT_TRUCKS);
+            : (Array.isArray(parsedCachedTrucks) && parsedCachedTrucks.length > 0 ? parsedCachedTrucks : []);
 
           if (isFirstLoadRef.current) {
-            // First load on boot: prioritize local storage so we restore state correctly
             if (cachedBranches) {
-              rawDeliveries = cachedDeliveries ? JSON.parse(cachedDeliveries) : DEFAULT_DELIVERIES;
+              rawDeliveries = cachedDeliveries ? JSON.parse(cachedDeliveries) : [];
               rawTrucks = availableTrucks;
               rawBranches = JSON.parse(cachedBranches);
-              rawUsers = cachedUsers ? JSON.parse(cachedUsers) : DEFAULT_USERS;
+              rawUsers = cachedUsers ? JSON.parse(cachedUsers) : [];
               loadedFromCache = true;
             } else {
-              // No cache found, use backend's default seed data or defaults
-              rawDeliveries = (data.deliveries && data.deliveries.length > 0) ? data.deliveries : DEFAULT_DELIVERIES;
+              rawDeliveries = (data.deliveries && data.deliveries.length > 0) ? data.deliveries : [];
               rawTrucks = availableTrucks;
-              rawBranches = (data.branches && data.branches.length > 0) ? data.branches : DEFAULT_BRANCHES;
-              rawUsers = (data.users && data.users.length > 0) ? data.users : DEFAULT_USERS;
+              rawBranches = (data.branches && data.branches.length > 0) ? data.branches : [];
+              rawUsers = (data.users && data.users.length > 0) ? data.users : [];
             }
             isFirstLoadRef.current = false;
           } else {
-            // Subsequent polls: prefer server's latest data (with updated GPS coordinates)
-            rawDeliveries = (data.deliveries && data.deliveries.length > 0) ? data.deliveries : (cachedDeliveries ? JSON.parse(cachedDeliveries) : DEFAULT_DELIVERIES);
+            rawDeliveries = (data.deliveries && data.deliveries.length > 0) ? data.deliveries : (cachedDeliveries ? JSON.parse(cachedDeliveries) : []);
             rawTrucks = availableTrucks;
-            rawBranches = (data.branches && data.branches.length > 0) ? data.branches : (cachedBranches ? JSON.parse(cachedBranches) : DEFAULT_BRANCHES);
-            rawUsers = (data.users && data.users.length > 0) ? data.users : (cachedUsers ? JSON.parse(cachedUsers) : DEFAULT_USERS);
+            rawBranches = (data.branches && data.branches.length > 0) ? data.branches : (cachedBranches ? JSON.parse(cachedBranches) : []);
+            rawUsers = (data.users && data.users.length > 0) ? data.users : (cachedUsers ? JSON.parse(cachedUsers) : []);
           }
 
-          // Ensure not empty for branches/users/trucks
-          if (!rawBranches || rawBranches.length === 0) rawBranches = DEFAULT_BRANCHES;
-          if (!rawTrucks || rawTrucks.length === 0) rawTrucks = DEFAULT_TRUCKS;
-          if (!rawUsers || rawUsers.length === 0) rawUsers = DEFAULT_USERS;
+          if (!rawBranches) rawBranches = [];
+          if (!rawTrucks) rawTrucks = [];
+          if (!rawUsers) rawUsers = [];
 
           // Keep localStorage warm with current state
           localStorage.setItem(`prospaces_deliveries_tenant_${tenantId}`, JSON.stringify(rawDeliveries));
@@ -1818,12 +1816,12 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
           const cachedBranches = localStorage.getItem(`prospaces_branches_tenant_${tenantId}`);
           const cachedUsers = localStorage.getItem(`prospaces_users_tenant_${tenantId}`);
 
-          let rawDeliveries = cachedDeliveries ? JSON.parse(cachedDeliveries) : DEFAULT_DELIVERIES;
+          let rawDeliveries = cachedDeliveries ? JSON.parse(cachedDeliveries) : [];
           let rawTrucks = cachedTrucks ? JSON.parse(cachedTrucks) : [];
-          let rawBranches = cachedBranches ? JSON.parse(cachedBranches) : DEFAULT_BRANCHES;
-          let rawUsers = cachedUsers ? JSON.parse(cachedUsers) : DEFAULT_USERS;
+          let rawBranches = cachedBranches ? JSON.parse(cachedBranches) : [];
+          let rawUsers = cachedUsers ? JSON.parse(cachedUsers) : [];
 
-          if (!rawBranches || rawBranches.length === 0) rawBranches = DEFAULT_BRANCHES;
+          if (!rawBranches) rawBranches = [];
           if (!rawTrucks) rawTrucks = [];
 
           setDeliveries(rawDeliveries.filter((d: any) => !recentlyDeletedIdsRef.current.has(d.id)));
@@ -2121,7 +2119,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         name: currentUser.name,
         email: currentUser.email,
         role: currentUser.role,
-        phone: currentUser.phone || " ||pw:ProSpaces2026! ||status:Active",
+        phone: currentUser.phone || "",
         status: "Active",
         associatedStoreId: currentUser.associatedStoreId || "DC-WINAMILL",
         driverLicenseExpire: currentUser.driverLicenseExpire || (userHasRole(currentUser, 'Driver') ? "2027-01-22" : undefined),
@@ -2726,30 +2724,40 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
   };
 
 
+  const viewFallback = (
+    <div className="min-h-[300px] flex items-center justify-center p-8">
+      <div className="h-8 w-8 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
+    </div>
+  );
+
   if (!currentTenant || !currentUser) {
     if (showLogin || ['driver', 'driver-app', 'driver-mobile', 'epod'].includes(activeTab)) {
       return (
-        <LoginScreen 
-          onLoginSuccess={(tenant, user) => {
-            handleLoginSuccess(tenant, user);
-            setShowLogin(false);
-          }} 
-          tenantsList={allTenants} 
-          onBackToLanding={() => { 
-            // If they are on a driver URL, taking them to the landing page might be confusing,
-            // but we'll respect the back button by redirecting them to the dashboard/landing state
-            setActiveTab('dashboard');
-            setShowLogin(false);
-          }}
-        />
+        <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0A0F1D]"><div className="h-10 w-10 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" /></div>}>
+          <LoginScreen 
+            onLoginSuccess={(tenant, user) => {
+              handleLoginSuccess(tenant, user);
+              setShowLogin(false);
+            }} 
+            tenantsList={allTenants} 
+            onBackToLanding={() => { 
+              // If they are on a driver URL, taking them to the landing page might be confusing,
+              // but we'll respect the back button by redirecting them to the dashboard/landing state
+              setActiveTab('dashboard');
+              setShowLogin(false);
+            }}
+          />
+        </Suspense>
       );
     }
     return (
-      <LandingPage 
-        onStartTrial={() => setShowLogin(true)} 
-        onBookDemo={() => setShowLogin(true)} 
-        onLoginClick={() => setShowLogin(true)} 
-      />
+      <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0A0F1D]"><div className="h-10 w-10 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" /></div>}>
+        <LandingPage 
+          onStartTrial={() => setShowLogin(true)} 
+          onBookDemo={() => setShowLogin(true)} 
+          onLoginClick={() => setShowLogin(true)} 
+        />
+      </Suspense>
     );
   }
 
@@ -3062,14 +3070,16 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         {/* Core Screen */}
         <main className="flex-1 max-w-[1920px] w-full mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-8 flex flex-col space-y-6">
           <div className="bg-slate-800/40 p-6 rounded-3xl border border-slate-800/80 backdrop-blur-md" id="super-admin-content-card">
-            <SuperAdminTenantsView 
-              tenants={allTenants} 
-              onAddTenant={handleAddTenant}
-              onUpdateTenant={handleUpdateTenant}
-              onDeleteTenant={handleDeleteTenant}
-              supabaseStatus={supabaseStatus}
-              currentUser={currentUser}
-            />
+            <Suspense fallback={viewFallback}>
+              <SuperAdminTenantsView 
+                tenants={allTenants} 
+                onAddTenant={handleAddTenant}
+                onUpdateTenant={handleUpdateTenant}
+                onDeleteTenant={handleDeleteTenant}
+                supabaseStatus={supabaseStatus}
+                currentUser={currentUser}
+              />
+            </Suspense>
           </div>
         </main>
 
@@ -3390,7 +3400,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
                 <button 
                   onClick={() => setActiveNavDropdown(prev => prev === 'admin' ? null : 'admin')}
                   className={`flex items-center space-x-1.5 px-2.5 xl:px-3 py-1.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
-                    ['enterprise-hub', 'stores', 'trucks', 'gps', 'users', 'architecture', 'tracking-portal'].includes(activeTab)
+                    ['enterprise-hub', 'stores', 'trucks', 'gps', 'users', 'system-vars', 'architecture', 'tracking-portal'].includes(activeTab)
                       ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700'
                       : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
@@ -3413,11 +3423,20 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
                     <button
                       onClick={() => { setActiveTab('stores'); setActiveNavDropdown(null); }}
                       className={`w-full text-left px-3 py-2 text-xs font-bold rounded-lg flex items-center space-x-2.5 transition-all cursor-pointer ${
-                        ['stores', 'trucks', 'gps', 'users', 'architecture'].includes(activeTab) ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                        ['stores', 'trucks', 'gps', 'users', 'system-vars', 'architecture'].includes(activeTab) ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <Settings className="h-4 w-4" />
                       <span>System Config</span>
+                    </button>
+                    <button
+                      onClick={() => { setActiveTab('system-vars'); setActiveNavDropdown(null); }}
+                      className={`w-full text-left px-3 py-2 text-xs font-bold rounded-lg flex items-center space-x-2.5 transition-all cursor-pointer ${
+                        activeTab === 'system-vars' ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <Key className="h-4 w-4 text-blue-500" />
+                      <span>System Variables</span>
                     </button>
 
                     <div className="my-1 border-t border-slate-100 dark:border-slate-800"></div>
@@ -3879,13 +3898,28 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
                               setIsMobileNavOpen(false);
                             }}
                             className={`w-full py-2 px-3 text-xs font-bold rounded-xl flex items-center space-x-2.5 transition-all cursor-pointer ${
-                              ['stores', 'trucks', 'gps', 'users', 'architecture'].includes(activeTab)
+                              ['stores', 'trucks', 'gps', 'users', 'system-vars', 'architecture'].includes(activeTab)
                                 ? 'bg-blue-800 text-white shadow-sm'
                                 : 'text-slate-700 hover:bg-slate-50'
                             }`}
                           >
                             <Settings className="h-4 w-4" />
                             <span>System Config</span>
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setActiveTab('system-vars');
+                              setIsMobileNavOpen(false);
+                            }}
+                            className={`w-full py-2 px-3 text-xs font-bold rounded-xl flex items-center space-x-2.5 transition-all cursor-pointer ${
+                              activeTab === 'system-vars'
+                                ? 'bg-blue-800 text-white shadow-sm'
+                                : 'text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <Key className="h-4 w-4 text-blue-500" />
+                            <span>System Variables</span>
                           </button>
 
                           <button
@@ -3940,7 +3974,7 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       }`} id="prospaces-body">
 
         {/* Secondary Sub-navigation for Fleet Setup (Admin only) */}
-        {isNavAdmin && ['stores', 'trucks', 'gps', 'users', 'architecture'].includes(activeTab) && (
+        {isNavAdmin && ['stores', 'trucks', 'gps', 'users', 'system-vars', 'architecture'].includes(activeTab) && (
           <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800 p-1 rounded-xl flex flex-nowrap overflow-x-auto gap-1 shadow-inner w-full scrollbar-none select-none animate-fade-in" id="prospaces-subnav" style={{ WebkitOverflowScrolling: 'touch' }}>
             <button
               onClick={() => setActiveTab('stores')}
@@ -3998,6 +4032,17 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
               <span>Users</span>
             </button>
             <button
+              onClick={() => setActiveTab('system-vars')}
+              className={`flex-1 py-1.5 px-3.5 text-[11px] font-bold rounded-lg flex items-center justify-center space-x-1.5 transition-all shrink-0 whitespace-nowrap ${
+                activeTab === 'system-vars'
+                  ? 'bg-white dark:bg-slate-800 text-blue-800 dark:text-blue-400 shadow-xs border border-slate-200/40 dark:border-slate-700'
+                  : 'text-gray-500 dark:text-slate-400 hover:bg-white/50 dark:hover:bg-slate-800/50 hover:text-gray-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Key className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <span>System Variables</span>
+            </button>
+            <button
               onClick={() => setActiveTab('architecture')}
               className={`flex-1 py-1.5 px-3.5 text-[11px] font-bold rounded-lg flex items-center justify-center space-x-1.5 transition-all shrink-0 whitespace-nowrap ${
                 activeTab === 'architecture'
@@ -4012,169 +4057,183 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
         )}
         {/* Dynamic content area depending on tabs */}
         <div className="flex-1 transition-all duration-300" id="current-tab-view">
-          {(activeTab === 'telematics' || activeTab === 'dashboard') && (
-            <TelematicsDashboard trucks={trucks} branches={branches} />
-          )}
-          {isNavAdmin && activeTab === 'live-dashboard' && (
-            <LiveDashboard 
-              deliveries={deliveries} 
-              trucks={trucks} 
-              branches={branches}
-              users={users}
-            />
-          )}
-          {((isNavAdmin && ['enterprise-hub', 'safety', 'compliance', 'maintenance', 'routes'].includes(activeTab)) ||
-            ((isNavAdmin || isNavDispatcher || isNavDriver) && ['inspections', 'fuel'].includes(activeTab))) && (
-            <EnterpriseHub 
-              deliveries={deliveries}
-              branches={branches}
-              trucks={trucks}
-              users={users}
-              currentUser={currentUser}
-              onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
-              defaultView={
-                activeTab === 'epod' ? 'pod' :
-                activeTab === 'inspections' ? 'inspections' :
-                activeTab === 'fuel' ? 'fuel' :
-                activeTab === 'enterprise-hub' ? 'customers' :
-                activeTab
-              }
-            />
-          )}
-          
-          {['epod', 'driver', 'driver-app', 'driver-mobile'].includes(activeTab) && (
-            <DriverMobileApp 
-              deliveries={deliveries}
-              trucks={trucks}
-              branches={branches}
-              users={users}
-              currentUser={currentUser}
-              currentTenant={currentTenant}
-              selectedTruckId={driverAssignedTruck?.id || (currentUser ? localStorage.getItem(`prospaces_driver_selected_truck_${currentUser.id}`) : null)}
-              onSelectTruck={handleConfirmTruckAssignment}
-              onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
-              onBackToPortal={() => setActiveTab('dashboard')}
-            />
-          )}
-          {activeTab === 'scanner' && (
-            <ScanStation 
-              deliveries={deliveries} 
-              onAddOrUpdateDelivery={handleAddOrUpdateDelivery} 
-              onDeleteDelivery={handleDeleteDelivery}
-              trucks={trucks} 
-              branches={branches}
-              users={users}
-            />
-          )}
-          {activeTab === 'queue' && (
-            <DeliveryQueue 
-              deliveries={deliveries} 
-              trucks={trucks}
-              onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
-              onDeleteDelivery={handleDeleteDelivery}
-              branches={branches}
-              users={users}
-              currentUser={currentUser}
-              currentTenant={currentTenant}
-              manualFullTrucks={manualFullTrucks}
-              onUpdateManualFullTrucks={handleUpdateManualFullTrucks}
-            />
-          )}
-          {isNavAdmin && activeTab === 'stores' && (
-            <StoresSetup 
-              branches={branches}
-              onAddBranch={handleAddBranch}
-              onUpdateBranch={handleUpdateBranch}
-              onDeleteBranch={handleDeleteBranch}
-              truckCountByBranch={branches.reduce((acc, b) => {
-                acc[b.id] = trucks.filter(t => isTruckAssignedToBranch(t, b)).length;
-                return acc;
-              }, {} as Record<string, number>)}
-              readOnly={false}
-            />
-          )}
-          {isNavAdmin && activeTab === 'trucks' && (
-            <FleetSetup 
-              trucks={trucks} 
-              branches={branches}
-              users={users}
-              onAddTruck={handleAddTruck} 
-              onUpdateTruck={handleUpdateTruck} 
-              onDeleteTruck={handleDeleteTruck} 
-              readOnly={false}
-            />
-          )}
-          {isNavAdmin && activeTab === 'gps' && (
-            <GpsSetup 
-              trucks={trucks}
-              branches={branches}
-              onUpdateTruck={handleUpdateTruck}
-              onRefreshData={() => setLoadTrigger(prev => prev + 1)}
-              onSelectTab={setActiveTab}
-            />
-          )}
-          {isNavAdmin && activeTab === 'users' && (
-            <UsersSetup 
-              users={users}
-              branches={branches}
-              onAddUser={handleAddUser}
-              onUpdateUser={handleUpdateUser}
-              onDeleteUser={handleDeleteUser}
-              readOnly={false}
-            />
-          )}
-          {activeTab === 'cargo-manifest-report' && (
-            <CargoManifestReport 
-              deliveries={deliveries}
-              trucks={trucks}
-              branches={branches}
-              users={users}
-              currentUser={currentUser}
-              onUpdateDelivery={handleAddOrUpdateDelivery}
-              onSelectTab={setActiveTab}
-            />
-          )}
-          {activeTab === 'document-import' && (
-            <ArchitectureView 
-              branches={branches}
-              onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
-              supabaseStatus={supabaseStatus}
-              syncStatus={syncStatus}
-              lastSyncTime={lastSyncTime}
-              onRefreshStatus={checkSupabaseStatus}
-              onRunRestDiagnostic={runSupabaseRestDiagnostic}
-              defaultSegment="mapping-ui"
-              allowedSegments={['mapping-ui', 'local-folder']}
-            />
-          )}
-          {isNavAdmin && activeTab === 'architecture' && (
-            <ArchitectureView 
-              branches={branches}
-              onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
-              supabaseStatus={supabaseStatus}
-              syncStatus={syncStatus}
-              lastSyncTime={lastSyncTime}
-              onRefreshStatus={checkSupabaseStatus}
-              onRunRestDiagnostic={runSupabaseRestDiagnostic}
-              defaultSegment="blueprint"
-              allowedSegments={['blueprint', 'supabase-db']}
-            />
-          )}
-          {isNavAdmin && activeTab === 'tracking-portal' && (
-            <div className="w-full bg-slate-900 min-h-screen">
-              <CustomerTrackingPortal isEmbedded={true} />
-            </div>
-          )}
-          {activeTab === 'landing-preview' && (
-            <div className="bg-white border border-slate-200/60 rounded-2xl shadow-xs overflow-hidden">
-              <LandingPage 
-                onStartTrial={() => setActiveTab('dashboard')} 
-                onBookDemo={() => setActiveTab('dashboard')} 
-                onLoginClick={() => setActiveTab('dashboard')} 
-                isEmbedPreview={true}
+          <Suspense fallback={viewFallback}>
+            {(activeTab === 'telematics' || activeTab === 'dashboard') && (
+              <TelematicsDashboard trucks={trucks} branches={branches} />
+            )}
+            {isNavAdmin && activeTab === 'live-dashboard' && (
+              <LiveDashboard 
+                deliveries={deliveries} 
+                trucks={trucks} 
+                branches={branches}
+                users={users}
               />
-            </div>
-          )}
+            )}
+            {((isNavAdmin && ['enterprise-hub', 'safety', 'compliance', 'maintenance', 'routes'].includes(activeTab)) ||
+              ((isNavAdmin || isNavDispatcher || isNavDriver) && ['inspections', 'fuel'].includes(activeTab))) && (
+              <EnterpriseHub 
+                deliveries={deliveries}
+                branches={branches}
+                trucks={trucks}
+                users={users}
+                currentUser={currentUser}
+                onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
+                defaultView={
+                  activeTab === 'epod' ? 'pod' :
+                  activeTab === 'inspections' ? 'inspections' :
+                  activeTab === 'fuel' ? 'fuel' :
+                  activeTab === 'enterprise-hub' ? 'customers' :
+                  activeTab
+                }
+              />
+            )}
+            
+            {['epod', 'driver', 'driver-app', 'driver-mobile'].includes(activeTab) && (
+              <DriverMobileApp 
+                deliveries={deliveries}
+                trucks={trucks}
+                branches={branches}
+                users={users}
+                currentUser={currentUser}
+                currentTenant={currentTenant}
+                selectedTruckId={driverAssignedTruck?.id || (currentUser ? localStorage.getItem(`prospaces_driver_selected_truck_${currentUser.id}`) : null)}
+                onSelectTruck={handleConfirmTruckAssignment}
+                onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
+                onBackToPortal={() => setActiveTab('dashboard')}
+              />
+            )}
+            {activeTab === 'scanner' && (
+              <ScanStation 
+                deliveries={deliveries} 
+                onAddOrUpdateDelivery={handleAddOrUpdateDelivery} 
+                onDeleteDelivery={handleDeleteDelivery}
+                trucks={trucks} 
+                branches={branches}
+                users={users}
+              />
+            )}
+            {activeTab === 'queue' && (
+              <DeliveryQueue 
+                deliveries={deliveries} 
+                trucks={trucks}
+                onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
+                onDeleteDelivery={handleDeleteDelivery}
+                branches={branches}
+                users={users}
+                currentUser={currentUser}
+                currentTenant={currentTenant}
+                manualFullTrucks={manualFullTrucks}
+                onUpdateManualFullTrucks={handleUpdateManualFullTrucks}
+              />
+            )}
+            {isNavAdmin && activeTab === 'stores' && (
+              <StoresSetup 
+                branches={branches}
+                onAddBranch={handleAddBranch}
+                onUpdateBranch={handleUpdateBranch}
+                onDeleteBranch={handleDeleteBranch}
+                truckCountByBranch={branches.reduce((acc, b) => {
+                  acc[b.id] = trucks.filter(t => isTruckAssignedToBranch(t, b)).length;
+                  return acc;
+                }, {} as Record<string, number>)}
+                readOnly={false}
+              />
+            )}
+            {isNavAdmin && activeTab === 'trucks' && (
+              <FleetSetup 
+                trucks={trucks} 
+                branches={branches}
+                users={users}
+                onAddTruck={handleAddTruck} 
+                onUpdateTruck={handleUpdateTruck} 
+                onDeleteTruck={handleDeleteTruck} 
+                readOnly={false}
+              />
+            )}
+            {isNavAdmin && activeTab === 'gps' && (
+              <GpsSetup 
+                trucks={trucks}
+                branches={branches}
+                onUpdateTruck={handleUpdateTruck}
+                onRefreshData={() => setLoadTrigger(prev => prev + 1)}
+                onSelectTab={setActiveTab}
+              />
+            )}
+            {isNavAdmin && activeTab === 'users' && (
+              <UsersSetup 
+                users={users}
+                branches={branches}
+                onAddUser={handleAddUser}
+                onUpdateUser={handleUpdateUser}
+                onDeleteUser={handleDeleteUser}
+                readOnly={false}
+              />
+            )}
+            {isNavAdmin && activeTab === 'system-vars' && (
+              <div className="space-y-4">
+                <EnvironmentSettingsPanel
+                  scope={
+                    (currentUser?.role === 'SUPER_ADMIN' || userHasRole(currentUser, 'SUPER_ADMIN'))
+                      ? 'system'
+                      : 'tenant'
+                  }
+                  organizationId={currentTenant?.id}
+                />
+              </div>
+            )}
+            {activeTab === 'cargo-manifest-report' && (
+              <CargoManifestReport 
+                deliveries={deliveries}
+                trucks={trucks}
+                branches={branches}
+                users={users}
+                currentUser={currentUser}
+                onUpdateDelivery={handleAddOrUpdateDelivery}
+                onSelectTab={setActiveTab}
+              />
+            )}
+            {activeTab === 'document-import' && (
+              <ArchitectureView 
+                branches={branches}
+                onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
+                supabaseStatus={supabaseStatus}
+                syncStatus={syncStatus}
+                lastSyncTime={lastSyncTime}
+                onRefreshStatus={checkSupabaseStatus}
+                onRunRestDiagnostic={runSupabaseRestDiagnostic}
+                defaultSegment="mapping-ui"
+                allowedSegments={['mapping-ui', 'local-folder']}
+              />
+            )}
+            {isNavAdmin && activeTab === 'architecture' && (
+              <ArchitectureView 
+                branches={branches}
+                onAddOrUpdateDelivery={handleAddOrUpdateDelivery}
+                supabaseStatus={supabaseStatus}
+                syncStatus={syncStatus}
+                lastSyncTime={lastSyncTime}
+                onRefreshStatus={checkSupabaseStatus}
+                onRunRestDiagnostic={runSupabaseRestDiagnostic}
+                defaultSegment="blueprint"
+                allowedSegments={['blueprint', 'supabase-db']}
+              />
+            )}
+            {isNavAdmin && activeTab === 'tracking-portal' && (
+              <div className="w-full bg-slate-900 min-h-screen">
+                <CustomerTrackingPortal isEmbedded={true} />
+              </div>
+            )}
+            {activeTab === 'landing-preview' && (
+              <div className="bg-white border border-slate-200/60 rounded-2xl shadow-xs overflow-hidden">
+                <LandingPage 
+                  onStartTrial={() => setActiveTab('dashboard')} 
+                  onBookDemo={() => setActiveTab('dashboard')} 
+                  onLoginClick={() => setActiveTab('dashboard')} 
+                  isEmbedPreview={true}
+                />
+              </div>
+            )}
+          </Suspense>
         </div>
 
       </main>
@@ -4291,28 +4350,32 @@ export default function App({ onLogout }: { onLogout?: () => void } = {}) {
       )}
 
       {showProfileModal && currentUser && (
-        <UserProfileModal
-          currentUser={currentUser}
-          branches={branches}
-          initialTab={profileActiveTab}
-          onClose={() => setShowProfileModal(false)}
-          onUpdateProfile={handleUpdateProfile}
-        />
+        <Suspense fallback={null}>
+          <UserProfileModal
+            currentUser={currentUser}
+            branches={branches}
+            initialTab={profileActiveTab}
+            onClose={() => setShowProfileModal(false)}
+            onUpdateProfile={handleUpdateProfile}
+          />
+        </Suspense>
       )}
 
 
 
       {/* Driver Truck Select Modal */}
       {showDriverTruckModal && currentUser && (
-        <DriverTruckSelectModal
-          isOpen={showDriverTruckModal}
-          onClose={() => setShowDriverTruckModal(false)}
-          currentUser={currentUser}
-          trucks={trucks}
-          branches={branches}
-          currentTenant={currentTenant}
-          onConfirmTruckAssignment={handleConfirmTruckAssignment}
-        />
+        <Suspense fallback={null}>
+          <DriverTruckSelectModal
+            isOpen={showDriverTruckModal}
+            onClose={() => setShowDriverTruckModal(false)}
+            currentUser={currentUser}
+            trucks={trucks}
+            branches={branches}
+            currentTenant={currentTenant}
+            onConfirmTruckAssignment={handleConfirmTruckAssignment}
+          />
+        </Suspense>
       )}
 
       {diagnosticsModal && diagnosticsModal.show && (

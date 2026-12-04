@@ -26,13 +26,17 @@ import {
   SUPER_ADMIN_EMAILS,
   clearAppSessionCookie,
   getClaimedSuperAdminRecord,
+  getSystemVariable,
   hashPasswordScrypt,
+  invalidateSystemVariablesCache,
   isCookieCsrfSafe,
   isMissingTableError,
+  loadSystemVariables,
   parseCookies,
   saveClaimedSuperAdminRecord,
   setAppSessionCookie,
   signAppSessionToken,
+  syncRuntimeEnvIfNeeded,
   tryAutoProvisionTables,
   verifyAppSessionToken,
 } from "./api/_lib/secureEnvHelper.js";
@@ -70,9 +74,11 @@ const normalizeExpressOrgId = (rawOrg: any): string => {
 };
 const getPrivilegedDb = (req?: express.Request) => getSupabase(req, true) || supabase;
 
-if (!process.env.__PROSPACES_RUNTIME_SECRET) {
-  process.env.__PROSPACES_RUNTIME_SECRET = 'prospaces-stable-fallback-secret-2026';
+if (!process.env.__PROSPACES_RUNTIME_SECRET && !process.env.SESSION_SECRET) {
+  process.env.__PROSPACES_RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
 }
+// Warm System Variables cache on startup
+loadSystemVariables().catch(() => {});
 
 async function saveVirtualFileServer(fileName: string, base64Content: string, target: "local" | "onedrive" = "local") {
   try {
@@ -248,16 +254,6 @@ const TASKS_FILE = path.join(DATA_DIR, 'scheduled_tasks.json');
 const LOGS_FILE = path.join(DATA_DIR, 'scheduled_task_history.json');
 const CRM_DB_FILE = path.join(DATA_DIR, 'crm_database.json');
 
-const MOCK_CRM_DB_FILE = path.join(DATA_DIR, 'mock_crm_database.json');
-if (fs.existsSync(MOCK_CRM_DB_FILE) && !fs.existsSync(CRM_DB_FILE)) {
-  try {
-    fs.copyFileSync(MOCK_CRM_DB_FILE, CRM_DB_FILE);
-    console.log('[Migration] Migrated mock_crm_database.json to crm_database.json');
-  } catch (err) {
-    console.error('Migration failed:', err);
-  }
-}
-
 // Helper to load/save JSON files safely
 function loadJson(file, defaultData) {
   try {
@@ -278,121 +274,27 @@ function saveJson(file, data) {
   }
 }
 
-// Seeding standard CRM database if not exists
-const initialCrmDb = {
-  contacts: [
-    { id: '1', Name: 'John Doe', Email: 'john@example.com', Phone: '555-0199', Company: 'Acme Corp', Trade: 'Builder', Status: 'Lead', PriceLevel: 'Standard', Notes: 'Met at builders convention' },
-    { id: '2', Name: 'Sarah Jenkins', Email: 'sarah@design.com', Phone: '555-0144', Company: 'Jenkins Design', Trade: 'Architect', Status: 'Customer', PriceLevel: 'Wholesale', Notes: 'Premium client' },
-    { id: '3', Name: 'Bob Builder', Email: 'bob@constructions.com', Phone: '555-0200', Company: 'Bob Constructions', Trade: 'Carpenter', Status: 'Active', PriceLevel: 'Contractor', Notes: 'Prefers SMS updates' }
-  ],
-  inventory: [
-    { id: '1', Name: 'Premium Oak Decking Tile', SKU: 'DEC-OAK-01', Category: 'Timber', Quantity: 450, Location: 'Warehouse A', Status: 'In Stock', UnitPrice: 12.50, Cost: 7.20, PriceTier1: 12.50, PriceTier2: 12.00, PriceTier3: 11.50, PriceTier4: 11.00, PriceTier5: 10.50, Unit: 'ea' },
-    { id: '2', Name: 'Stainless Concrete Anchors 4x', SKU: 'ANC-CON-04', Category: 'Fasteners', Quantity: 1200, Location: 'Shelf 12B', Status: 'In Stock', UnitPrice: 1.80, Cost: 0.90, PriceTier1: 1.80, PriceTier2: 1.70, PriceTier3: 1.60, PriceTier4: 1.50, PriceTier5: 1.40, Unit: 'ea' },
-    { id: '3', Name: 'Outdoor Composite Plank Green', SKU: 'PLK-COMP-09', Category: 'Planks', Quantity: 80, Location: 'Warehouse B', Status: 'Low Stock', UnitPrice: 24.00, Cost: 15.00, PriceTier1: 24.00, PriceTier2: 23.00, PriceTier3: 22.00, PriceTier4: 21.00, PriceTier5: 20.00, Unit: 'lf' }
-  ],
-  deals: [
-    { id: '1', ClientName: 'Acme Corp', ProjectName: 'Corporate Deck Expansion', DealValue: 24500, Stage: 'Negotiation', CloseDate: '2026-06-15', Notes: 'Pending custom board approval' },
-    { id: '2', ClientName: 'Jenkins Family', ProjectName: 'Pool House Framing', DealValue: 12800, Stage: 'Proposal Sent', CloseDate: '2026-07-02', Notes: 'Includes hardware kits supply' }
-  ],
+const emptyCrmDb = {
+  contacts: [],
+  inventory: [],
+  deals: [],
   purchases: []
 };
 
-// Seed storage files if empty so it feels alive right away
-function seedStorageFiles() {
-  const crm = loadJson(CRM_DB_FILE, initialCrmDb);
+// Initialize local data files as empty structures if missing
+function initializeStorageFiles() {
   if (!fs.existsSync(CRM_DB_FILE)) {
-    saveJson(CRM_DB_FILE, crm);
+    saveJson(CRM_DB_FILE, emptyCrmDb);
   }
-
-  // Create some sample drive files
-  const sampleContactsCsv = '"Name","Email","Phone","Company","Trade","Status","Price Level"\n' +
-    '"Michael Smith","michael@smithbuild.com","555-9011","Smith Framing","Contractor","Lead","Wholesale"\n' +
-    '"Emma Watson","emma@wattarch.com","555-8854","Watson Architects","Architect","Customer","Premium"';
-  
-  const sampleInventoryCsv = '"Item Name","SKU","Category","Quantity","Location","UnitPrice","Cost","PriceTier1","PriceTier2","PriceTier3","PriceTier4","PriceTier5","Unit"\n' +
-    '"Douglas Fir Post 4x4","POST-FIR-44","Timber","300","Yard East","18.50","10.00","18.50","17.50","16.50","15.50","14.50","ea"\n' +
-    '"Titan Decking Screws 500pk","SCR-TIT-500","Fasteners","65","Shelf C1","45.00","28.00","45.00","43.00","41.00","39.00","37.00","ea"';
-
-  fs.writeFileSync(path.join(LOCAL_DRIVE_DIR, 'sample_contacts_import.csv'), sampleContactsCsv, 'utf8');
-  fs.writeFileSync(path.join(LOCAL_DRIVE_DIR, 'sample_inventory_import.csv'), sampleInventoryCsv, 'utf8');
-  fs.writeFileSync(path.join(ONEDRIVE_DIR, 'onedrive_contacts_import.csv'), sampleContactsCsv, 'utf8');
-  fs.writeFileSync(path.join(ONEDRIVE_DIR, 'onedrive_inventory_import.csv'), sampleInventoryCsv, 'utf8');
-
-  // Seed sample task if empty and we haven't seeded yet
-  const tasksSeededFlag = path.join(DATA_DIR, 'scheduler_tasks_seeded.flag');
-  if (!fs.existsSync(tasksSeededFlag)) {
-    const tasks = loadJson(TASKS_FILE, []);
-    if (tasks.length === 0) {
-      const demoTask = {
-        id: 'task-demo-1',
-        name: 'Unattended Nightly Contacts Backup',
-        description: 'Automatically exports all active contacts from the CRM system into a CSV spreadsheet saved on the Local Drive.',
-        status: 'active',
-        recurrence: 'daily',
-        triggerDetail: {
-          time: '02:00',
-          intervalDays: 1
-        },
-        action: {
-          type: 'export',
-          module: 'contacts',
-          fileStorage: 'local',
-          fileName: 'nightly_contacts_backup.csv',
-          format: 'csv'
-        },
-        settings: {
-          stopIfRunningHours: 1,
-          retryCount: 3,
-          retryIntervalMinutes: 5
-        },
-        lastRunTime: null,
-        lastRunResult: null,
-        nextRunTime: null,
-        createdAt: new Date().toISOString(),
-        creator: 'System Administrator'
-      };
-      demoTask.nextRunTime = calculateNextRunTime(demoTask).toISOString();
-      saveJson(TASKS_FILE, [demoTask]);
-    }
-    fs.writeFileSync(tasksSeededFlag, 'seeded', 'utf8');
+  if (!fs.existsSync(TASKS_FILE)) {
+    saveJson(TASKS_FILE, []);
   }
-
-  // Seed sample log history if empty
-  const logs = loadJson(LOGS_FILE, []);
-  if (logs.length === 0) {
-    const demoLogs = [
-      {
-        id: "log-sys-ready",
-        taskId: "task-demo-1",
-        taskName: "Unattended Nightly Contacts Backup",
-        timestamp: new Date(Date.now() - 3600000 * 24).toISOString(), // 24 hours ago
-        actionType: "export",
-        module: "contacts",
-        fileStorage: "local",
-        fileName: "nightly_contacts_backup.csv",
-        status: "success",
-        recordCount: 4,
-        message: "Successfully exported 4 records from contacts to unattended local storage file: nightly_contacts_backup.csv"
-      },
-      {
-        id: "log-sys-init",
-        taskId: "task-demo-1",
-        taskName: "Unattended Nightly Contacts Backup",
-        timestamp: new Date(Date.now() - 3600000).toISOString(), // 1 hour ago
-        actionType: "export",
-        module: "contacts",
-        fileStorage: "local",
-        fileName: "nightly_contacts_backup.csv",
-        status: "success",
-        recordCount: 4,
-        message: "Successfully executed unattended file export backup. Written 4 records to storage successfully."
-      }
-    ];
-    saveJson(LOGS_FILE, demoLogs);
+  if (!fs.existsSync(LOGS_FILE)) {
+    saveJson(LOGS_FILE, []);
   }
 }
 
-seedStorageFiles();
+initializeStorageFiles();
 
 // Auto-reset any tasks stuck in "running" state on startup / reboot to prevent frozen triggers
 try {
@@ -2534,7 +2436,11 @@ export async function executeSupabaseScheduledTask(task: any, customSupabase?: a
 }
 
 // Background Task Scheduler Heartbeat Loop
+let isSchedulerTickRunning = false;
 async function runSchedulerTick() {
+  if (isSchedulerTickRunning) return;
+  isSchedulerTickRunning = true;
+  try {
   const now = new Date();
   
   // 1. Process container-local tasks
@@ -2643,12 +2549,15 @@ async function runSchedulerTick() {
         }
       }
     } catch (err) {
-    console.error('[Scheduler] Error running unattended Supabase scheduler tick:', err);
+      console.error('[Scheduler] Error running unattended Supabase scheduler tick:', err);
+    }
+  } finally {
+    isSchedulerTickRunning = false;
   }
 }
 
-// Start scheduler heartbeat check (every 10 seconds)
-setInterval(runSchedulerTick, 10000);
+// Start scheduler heartbeat check (every 30 seconds)
+setInterval(runSchedulerTick, 30000);
 
 async function startServer() {
   const app = express();
@@ -2710,8 +2619,8 @@ async function startServer() {
 
       const dbForMail = getPrivilegedDb(req);
       const smtpCfg = await loadSmtpConfigFromSupabase(dbForMail, branding.tenantId);
-      const senderAddress = smtpCfg.smtpUser || "support@prospacescrm.ca";
-      const fromHeader = `"${branding.departmentName}" <${senderAddress}>`;
+      const senderAddress = smtpCfg.smtpEmail || smtpCfg.smtpUser || '';
+      const fromHeader = senderAddress ? `"${branding.departmentName}" <${senderAddress}>` : smtpCfg.smtpFrom;
 
       const emailSubject = `${branding.tenantName} Delivery Tracking - Order #${deliveryId || trackingNumToUse}`;
       const emailHtml = buildTenantDeliveryEmailHtml({
@@ -3122,7 +3031,7 @@ async function startServer() {
       const targetCanvasH = Number(canvasHeight) > 0 ? Number(canvasHeight) : 841;
 
       // 1. Attempt Gemini Vision OCR if configured
-      const gemini = getGeminiClient();
+      const gemini = await getGeminiClient();
       if (gemini) {
         try {
           const parts = fileData.match(/^data:(.*);base64,(.*)$/);
@@ -3270,40 +3179,22 @@ Return structured results in required JSON format.`;
   });
 
   // Log all incoming requests for diagnostics
-  app.use((req, res, next) => {
-    try {
-      const logLine = `[${new Date().toISOString()}] REQ: ${req.method} ${req.url} (original: ${req.originalUrl || ''})\n`;
-      
-    } catch (err) {
-      console.error('Diag append failed:', err);
-    }
-    next();
-  });
-
-  // Log incoming API requests to a file for diagnostics
-  app.use((req, res, next) => {
-    if (req.url.startsWith('/api/')) {
-      if (!req.url.includes('/api/log') && !req.url.includes('/api/client-error')) {
-        const logLine = `[${new Date().toISOString()}] ${req.method} ${req.url} - Headers: ${JSON.stringify(req.headers)}\n`;
+  // Optional diagnostic API request file logger (disabled by default to avoid blocking disk I/O)
+  if (process.env.DEBUG_API_REQUEST_LOGS === '1') {
+    app.use((req, res, next) => {
+      if (req.url.startsWith('/api/') && !req.url.includes('/api/log') && !req.url.includes('/api/client-error')) {
+        const logLine = `[${new Date().toISOString()}] ${req.method} ${req.url}\n`;
         try {
           const logDir = path.join(process.cwd(), 'data');
           if (!fs.existsSync(logDir)) {
             fs.mkdirSync(logDir, { recursive: true });
           }
-          fs.appendFileSync(path.join(logDir, 'api_requests.log'), logLine);
-          if (req.url.includes('inventory-diagnostic')) {
-            res.on('finish', () => {
-              try {
-                const bodySummary = req.body ? JSON.stringify({ email: req.body.email, role: req.body.role, orgId: req.body.organizationId || req.body.organization_id, userId: req.body.userId }) : '{}';
-                fs.appendFileSync(path.join(logDir, 'api_requests.log'), `[${new Date().toISOString()}] RES ${req.method} ${req.url} -> ${res.statusCode} body=${bodySummary}\n`);
-              } catch {}
-            });
-          }
+          fs.promises.appendFile(path.join(logDir, 'api_requests.log'), logLine).catch(() => {});
         } catch (err) {}
       }
-    }
-    next();
-  });
+      next();
+    });
+  }
 
   // Setup multer
   const uploadDir = path.join(os.tmpdir(), 'prospaces_uploads');
@@ -3500,30 +3391,41 @@ Return structured results in required JSON format.`;
             .eq('organization_id', orgId)
             .eq('setting_key', cleanKey);
           if (!settingsErr) {
+            invalidateSystemVariablesCache();
+            syncRuntimeEnvIfNeeded(cleanKey, '');
             return res.json({ success: true, message: `Deleted ${cleanKey} from tenant_settings` });
           }
         }
         if (error) {
           return res.status(500).json({ success: false, error: error.message });
         }
+        invalidateSystemVariablesCache();
+        syncRuntimeEnvIfNeeded(cleanKey, '');
         return res.json({ success: true, message: `Deleted ${cleanKey} from tenant_env_vars` });
       } else {
         const { error } = await auth.dbClient!
           .from('app_env_vars')
           .delete()
           .eq('key', cleanKey);
+        try {
+          await auth.dbClient!.from('kv_store_8405be07').delete().eq('key', `system_env_var:${cleanKey}`);
+        } catch {}
         if (error && isMissingTableError(error)) {
           const { error: settingsErr } = await auth.dbClient!
             .from('system_settings')
             .delete()
             .eq('setting_key', cleanKey);
           if (!settingsErr) {
+            invalidateSystemVariablesCache();
+            syncRuntimeEnvIfNeeded(cleanKey, '');
             return res.json({ success: true, message: `Deleted ${cleanKey} from system_settings` });
           }
         }
         if (error) {
           return res.status(500).json({ success: false, error: error.message });
         }
+        invalidateSystemVariablesCache();
+        syncRuntimeEnvIfNeeded(cleanKey, '');
         return res.json({ success: true, message: `Deleted ${cleanKey} from app_env_vars` });
       }
     } catch (err: any) {
@@ -3547,17 +3449,8 @@ Return structured results in required JSON format.`;
 
       const cleanVal = String(value).trim();
 
-      if (cleanKey.includes('MAPS') || cleanKey.includes('GOOGLE_MAPS')) {
-        process.env.GOOGLE_MAPS_PLATFORM_KEY = cleanVal;
-        process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY = cleanVal;
-        process.env.GOOGLE_MAPS_API_KEY = cleanVal;
-      }
-      if (cleanKey === 'GEMINI_API_KEY' || cleanKey === 'GOOGLE_GEMINI_API_KEY' || cleanKey === 'GOOGLE_API_KEY') {
-        process.env.GEMINI_API_KEY = cleanVal;
-      }
-      if (scope === 'system' && cleanKey.includes('SMTP')) {
-        process.env[cleanKey] = cleanVal;
-      }
+      syncRuntimeEnvIfNeeded(cleanKey, cleanVal);
+      invalidateSystemVariablesCache();
 
       const nowIso = new Date().toISOString();
 
@@ -4362,13 +4255,14 @@ Return structured results in required JSON format.`;
 
   // --- CONVERSATIONAL SEARCH ENDPOINT WITH GEMINI INTEGRATION ---
   let aiClient: GoogleGenAI | null = null;
-  function getGeminiClient(): GoogleGenAI | null {
-    if (aiClient) return aiClient;
-    const key = process.env.GEMINI_API_KEY;
+  let aiClientKey = '';
+  async function getGeminiClient(): Promise<GoogleGenAI | null> {
+    const key = await getSystemVariable(['GEMINI_API_KEY', 'GOOGLE_GEMINI_API_KEY', 'GOOGLE_API_KEY']);
     if (!key) {
-      console.warn("[Conversational Search] GEMINI_API_KEY is not set. Falling back to rule-based parser.");
+      console.warn("[Conversational Search] GEMINI_API_KEY is not set in System Variables. Falling back to rule-based parser.");
       return null;
     }
+    if (aiClient && aiClientKey === key) return aiClient;
     try {
       aiClient = new GoogleGenAI({
         apiKey: key,
@@ -4378,6 +4272,7 @@ Return structured results in required JSON format.`;
           }
         }
       });
+      aiClientKey = key;
       return aiClient;
     } catch (err) {
       console.error("[Conversational Search] Failed to initialize GoogleGenAI client:", err);
@@ -4491,7 +4386,7 @@ Return structured results in required JSON format.`;
       return res.json({ success: true, parsed: fallbackParser('') });
     }
 
-    const client = getGeminiClient();
+    const client = await getGeminiClient();
     if (!client) {
       console.log("[Conversational Search] Using rule-based fallback parser.");
       return res.json({ success: true, parsed: fallbackParser(query) });
@@ -4598,7 +4493,7 @@ Result:
         return res.status(400).json({ error: 'Missing message parameter' });
       }
 
-      const client = getGeminiClient();
+      const client = await getGeminiClient();
       if (!client) {
         return res.json({
           reply: `Filtered for "${message}".`,
@@ -7407,10 +7302,11 @@ self.addEventListener('activate', (event) => {
   };
 
   const getExpressScopedEmailConfig = () => {
-    const supportEmail = (process.env.SUPPORT_EMAIL_ADDRESS || 'support@prospacescrm.ca').trim();
-    const smtpHost = (process.env.SYSTEM_SMTP_HOST || 'smtp.ionos.com').trim();
-    const smtpPort = Number(process.env.SYSTEM_SMTP_PORT || '587');
-    const smtpSecurity = (process.env.SYSTEM_SMTP_SECURITY || 'tls').trim().toLowerCase();
+    const smtpCfg = getSmtpConfig();
+    const supportEmail = (process.env.SUPPORT_EMAIL_ADDRESS || smtpCfg.smtpEmail || '').trim();
+    const smtpHost = (smtpCfg.smtpHost || process.env.SYSTEM_SMTP_HOST || '').trim();
+    const smtpPort = Number(smtpCfg.smtpPort || process.env.SYSTEM_SMTP_PORT || '587');
+    const smtpSecurity = (process.env.SYSTEM_SMTP_SECURITY || (smtpPort === 465 ? 'ssl' : 'tls')).trim().toLowerCase();
     return {
       supportEmail,
       smtp: {
@@ -8378,7 +8274,8 @@ self.addEventListener('activate', (event) => {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: { server: httpServer },
+        hmr: false,
+        ws: false,
       },
       appType: "custom",
     });

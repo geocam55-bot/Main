@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
-import { APIProvider, Map, AdvancedMarker, InfoWindow, useMap } from '@vis.gl/react-google-maps';
+import { APIProvider, Map, InfoWindow, useMap } from '@vis.gl/react-google-maps';
+import FleetMapMarker from './FleetMapMarker';
 import { Branch, DeliveryRecord, Truck, DeliveryStatus } from '../types';
 import { 
   Activity, 
@@ -124,14 +125,16 @@ interface GoogleMapContainerProps {
 const mapRuntimeEnv = (import.meta as any).env || {};
 declare const __GOOGLE_MAPS_PLATFORM_KEY__: string | undefined;
 
+const mapProcessEnv = typeof process !== 'undefined' && process.env ? process.env : ({} as Record<string, string | undefined>);
+
 const API_KEY_STATIC =
   (typeof __GOOGLE_MAPS_PLATFORM_KEY__ !== 'undefined' && __GOOGLE_MAPS_PLATFORM_KEY__) ||
-  process.env.GOOGLE_MAPS_PLATFORM_KEY ||
-  process.env.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
+  mapProcessEnv.GOOGLE_MAPS_PLATFORM_KEY ||
+  mapProcessEnv.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
   mapRuntimeEnv.GOOGLE_MAPS_PLATFORM_KEY ||
   mapRuntimeEnv.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
   mapRuntimeEnv.VITE_GOOGLE_MAPS_API_KEY ||
-  process.env.GOOGLE_MAPS_API_KEY ||
+  mapProcessEnv.GOOGLE_MAPS_API_KEY ||
   '';
 
 export default function GoogleMapContainer({
@@ -211,6 +214,9 @@ export default function GoogleMapContainer({
   const [isDevelopmentMode, setIsDevelopmentMode] = useState<boolean>(true);
   const [billingMessage, setBillingMessage] = useState<string>('');
   const [isCheckingBilling, setIsCheckingBilling] = useState<boolean>(false);
+  const [mapId, setMapId] = useState<string>(
+    mapRuntimeEnv.VITE_GOOGLE_MAPS_MAP_ID || mapProcessEnv.VITE_GOOGLE_MAPS_MAP_ID || mapProcessEnv.GOOGLE_MAPS_MAP_ID || ''
+  );
 
   const recheckBilling = async () => {
     setIsCheckingBilling(true);
@@ -273,6 +279,9 @@ export default function GoogleMapContainer({
     fetch(url)
       .then(res => res.json())
       .then(data => {
+        if (data?.mapId && String(data.mapId).trim()) {
+          setMapId(String(data.mapId).trim());
+        }
         if (data?.key && data.key !== 'YOUR_API_KEY' && data.key.trim().length > 5) {
           const cleanKey = data.key.trim();
           setApiKey(cleanKey);
@@ -399,20 +408,19 @@ export default function GoogleMapContainer({
             </form>
           </div>
 
-          {/* Option B: Editor Secrets (For Developers) */}
+          {/* Option B: Settings > System Variables */}
           <div className="bg-slate-950/20 p-4 rounded-xl border border-slate-850/80 text-left space-y-3">
             <div className="flex items-center gap-2">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-slate-400 text-xs font-bold">2</span>
-              <p className="text-sm font-semibold text-slate-200">For Developers (AI Studio Editor):</p>
+              <p className="text-sm font-semibold text-slate-200">For Administrators (Settings &gt; System Variables):</p>
             </div>
             <p className="text-xs text-slate-300">
-              <a href="https://console.cloud.google.com/google/maps-apis/start?utm_campaign=gmp-code-assist-ais" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline hover:text-blue-350">Get an API Key</a> and set it up globally:
+              <a href="https://console.cloud.google.com/google/maps-apis/start?utm_campaign=gmp-code-assist-ais" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline hover:text-blue-350">Get an API Key</a> and save it in platform settings:
             </p>
             <ul className="text-xs text-slate-400 space-y-1.5 list-disc pl-5 leading-normal">
-              <li>Open <strong>Settings</strong> (⚙️ gear icon, <strong>top-right corner</strong>)</li>
-              <li>Select <strong>Secrets</strong></li>
-              <li>Type <code>GOOGLE_MAPS_PLATFORM_KEY</code> as the secret name, press <strong>Enter</strong></li>
-              <li>Paste your API key as the value, press <strong>Enter</strong></li>
+              <li>Open <strong>Admin Space &gt; System Variables</strong></li>
+              <li>Add variable <code>GOOGLE_MAPS_PLATFORM_KEY</code> (and optional <code>GOOGLE_MAPS_MAP_ID</code>)</li>
+              <li>Paste your API key value and click <strong>Save Variable</strong></li>
             </ul>
           </div>
 
@@ -1006,10 +1014,11 @@ function MapInner({
   return (
     <>
       <Map
+        key={mapId || 'standard-map'}
         defaultCenter={initialCenter}
         defaultZoom={11}
         mapTypeId={googleMapTypeId}
-        mapId="DEMO_MAP_ID"
+        mapId={mapId || undefined}
         internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
         style={{ width: '100%', height: '100%' }}
         onClick={handleMapClick}
@@ -1020,7 +1029,7 @@ function MapInner({
 
         {/* HQ Marker */}
         {hqCoords && hqCoords.lat !== 0 && hqCoords.lng !== 0 && (
-          <AdvancedMarker 
+          <FleetMapMarker 
             position={hqCoords} 
             title="Dispatch Headquarters"
             onClick={() => setOpenPopup({
@@ -1032,7 +1041,7 @@ function MapInner({
               <span className="animate-ping absolute inline-flex h-6 w-6 rounded-full bg-blue-500 opacity-60"></span>
               <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-blue-600 border border-white shadow-lg"></span>
             </div>
-          </AdvancedMarker>
+          </FleetMapMarker>
         )}
 
         {/* Branch / Store Markers */}
@@ -1042,7 +1051,7 @@ function MapInner({
           const count = displayDeliveries.filter((d: any) => d.originBranch === branch.id && d.status !== DeliveryStatus.DELIVERED).length;
 
           return (
-            <AdvancedMarker 
+            <FleetMapMarker 
               key={branch.id} 
               position={coords}
               title={branch.name}
@@ -1082,7 +1091,7 @@ function MapInner({
                   </span>
                 )}
               </div>
-            </AdvancedMarker>
+            </FleetMapMarker>
           );
         })}
 
@@ -1102,7 +1111,7 @@ function MapInner({
           if (!destCoords) return null; // Do not show on map if address is incomplete or not a direct match
 
           return (
-            <AdvancedMarker
+            <FleetMapMarker
               key={delivery.id}
               position={destCoords}
               title={`Customer: ${delivery.customerName}`}
@@ -1120,7 +1129,7 @@ function MapInner({
               >
                 <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
               </div>
-            </AdvancedMarker>
+            </FleetMapMarker>
           );
         })}
 
@@ -1161,7 +1170,7 @@ function MapInner({
                 : `Parked at Terminal Depot`;
 
           return (
-            <AdvancedMarker
+            <FleetMapMarker
               key={truck.id}
               position={coords}
               title={`${truck.name} - ${storeInfo.storeName} Store (${truck.driver || 'No Driver'})`}
@@ -1188,7 +1197,7 @@ function MapInner({
                 speedText={isMoving ? `${speedKmh}k` : undefined}
                 size="md"
               />
-            </AdvancedMarker>
+            </FleetMapMarker>
           );
         })}
 
@@ -1206,7 +1215,7 @@ function MapInner({
 
         {/* Track & Events Waypoint Markers */}
         {viewingTrackEventsTruckId && trackWaypoints.map((p, idx) => (
-          <AdvancedMarker
+          <FleetMapMarker
             key={`track-wp-${idx}`}
             position={{ lat: p.lat, lng: p.lng }}
             title={p.label}
@@ -1234,7 +1243,7 @@ function MapInner({
                 {p.dir}
               </div>
             )}
-          </AdvancedMarker>
+          </FleetMapMarker>
         ))}
 
         {/* Info Window / Popup */}

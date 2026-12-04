@@ -1456,7 +1456,7 @@ export function Users({ user, organization, onOrganizationUpdate }: UsersProps) 
                 <Alert className="mb-4">
                   <AlertCircle className="h-4 w-4" />
                   <AlertDescription>
-                    <strong>Local Mode:</strong> No active database session was detected, so sample/local user records are shown. Sign in with your account to sync live database users.
+                    <strong>Local Mode:</strong> No active database session was detected, so locally cached user records are shown. Sign in with your account to sync live database users.
                   </AlertDescription>
                 </Alert>
               )}
