@@ -604,7 +604,7 @@ export function AppContent() {
       const {
         data: { subscription },
       } = supabase.auth.onAuthStateChange(async (event, session) => {
-        if (event === 'SIGNED_OUT' || event === 'USER_DELETED') {
+        if (event === 'SIGNED_OUT' || (event as string) === 'USER_DELETED') {
           clearStaleAuthTokens();
           // Clear state immediately
           setShowChangePassword(false);
@@ -828,15 +828,19 @@ export function AppContent() {
         // Initialize permissions and fetch organization details concurrently to drastically reduce initial load latency.
         const permissionsPromise = initializePermissions(profile.role);
         
-        let orgPromise = Promise.resolve(null);
+        let orgPromise: Promise<any> = Promise.resolve(null);
         if (normProfileOrgId) {
-          orgPromise = supabase
-            .from('organizations')
-            .select('*')
-            .eq('id', normProfileOrgId)
-            .maybeSingle()
-            .then(({ data }) => data)
-            .catch(() => null);
+          orgPromise = Promise.resolve(
+            supabase
+              .from('organizations')
+              .select('*')
+              .eq('id', normProfileOrgId)
+              .maybeSingle()
+              .then(
+                ({ data }) => data,
+                () => null
+              )
+          );
         }
 
         const [, org] = await Promise.all([
@@ -1059,27 +1063,31 @@ export function AppContent() {
     });
 
     if (orgId) {
-      supabase
-        .from('organizations')
-        .select('*')
-        .eq('id', orgId)
-        .maybeSingle()
-        .then(async ({ data: org }) => {
-          if (org) {
-            setOrganization(org);
-          } else {
-            try {
-              const { tenant } = await tenantsAPI.getById(orgId);
-              if (tenant) setOrganization(tenant);
-            } catch {}
-          }
-        })
-        .catch(async () => {
-          try {
-            const { tenant } = await tenantsAPI.getById(orgId);
-            if (tenant) setOrganization(tenant);
-          } catch {}
-        });
+      Promise.resolve(
+        supabase
+          .from('organizations')
+          .select('*')
+          .eq('id', orgId)
+          .maybeSingle()
+          .then(
+            async ({ data: org }) => {
+              if (org) {
+                setOrganization(org);
+              } else {
+                try {
+                  const { tenant } = await tenantsAPI.getById(orgId);
+                  if (tenant) setOrganization(tenant);
+                } catch {}
+              }
+            },
+            async () => {
+              try {
+                const { tenant } = await tenantsAPI.getById(orgId);
+                if (tenant) setOrganization(tenant);
+              } catch {}
+            }
+          )
+      );
     }
   };
 
@@ -1195,22 +1203,17 @@ export function AppContent() {
                     regionalFocus: 'Atlantic Canada (Dartmouth, Tantallon, Halifax, PEI)',
                     primaryColor: 'blue'
                   };
-                  const emailLower = (user.email || '').toLowerCase();
-                  const isSuperAdmin =
-                    user.role === 'SUPER_ADMIN' ||
-                    user.role === 'Super_Admin' ||
-                    user.role === 'super_admin' ||
-                    emailLower === 'superadmin@prospaces.com' ||
-                    emailLower === 'george.campbell@prospaces.com' ||
-                    emailLower === 'geocam55@gmail.com';
+                  const normalizedRoleForLogistics = getNormalizedRole(user.role, user.email);
+                  const isSuperAdmin = normalizedRoleForLogistics === 'super_admin';
+                  const userRecord = user as User & { name?: string; phone?: string };
                   const activeUser = {
                     id: user.id || "USR-57008",
-                    name: user.full_name || user.name || (user.email ? user.email.split('@')[0] : "Admin"),
+                    name: user.full_name || userRecord.name || (user.email ? user.email.split('@')[0] : "Admin"),
                     email: user.email || "",
                     role: isSuperAdmin
                       ? "SUPER_ADMIN"
-                      : ((user.role === 'admin' || user.role === 'Admin') ? "Admin" : (user.role || "User")),
-                    phone: user.phone || "",
+                      : (normalizedRoleForLogistics === 'admin' ? "Admin" : (user.role || "User")),
+                    phone: userRecord.phone || "",
                     status: "Active",
                     associatedStoreId: "DC-WINAMILL"
                   };
@@ -1291,7 +1294,7 @@ export function AppContent() {
               {currentView === 'reports' && <Reports user={user} organization={organization} />}
               {currentView === 'team-dashboard' && <ManagerDashboard user={user} organization={organization} />}
               {currentView === 'users' && <Users user={user} organization={organization} onOrganizationUpdate={setOrganization} />}
-              {currentView === 'tenants' && <Tenants user={user} />}
+              {currentView === 'tenants' && <Tenants user={user} organization={organization} />}
               {currentView === 'settings' && <Settings user={user} organization={organization} onUserUpdate={setUser} onOrganizationUpdate={setOrganization} />}
               {currentView === 'security' && <Security user={user} />}
               {currentView === 'audit-log' && <AuditLog user={user} />}

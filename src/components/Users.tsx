@@ -332,20 +332,27 @@ export function Users({ user, organization, onOrganizationUpdate }: UsersProps) 
       
       const result = await tenantsAPI.getAll();
       let loadedTenants = result.tenants || [];
+      if (!isSuperAdmin && user.organizationId) {
+        loadedTenants = loadedTenants.filter((t: Tenant) => t.id === user.organizationId);
+      }
 
-      if (loadedTenants.length === 0) {
+      if (loadedTenants.length === 0 && user.organizationId) {
         loadedTenants = [
-          { id: 'rona_atlantic', name: 'RONA Atlantic Logistics', status: 'active' },
-          { id: '34638283-7b3d-47e2-bec8-a9e600e28c4a', name: 'ProSpaces CRM', status: 'active' }
+          {
+            id: user.organizationId,
+            name: organization?.name || 'My Organization',
+            status: 'active',
+          }
         ];
       }
       
       setTenants(loadedTenants);
     } catch (error) {
-      setTenants([
-        { id: 'rona_atlantic', name: 'RONA Atlantic Logistics', status: 'active' },
-        { id: '34638283-7b3d-47e2-bec8-a9e600e28c4a', name: 'ProSpaces CRM', status: 'active' }
-      ]);
+      setTenants(
+        user.organizationId
+          ? [{ id: user.organizationId, name: organization?.name || 'My Organization', status: 'active' }]
+          : []
+      );
     } finally {
       setIsLoadingTenants(false);
     }

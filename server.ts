@@ -7038,6 +7038,190 @@ self.addEventListener('activate', (event) => {
     }
   });
 
+  app.get('/api/crm/organizations', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ success: false, error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: 'Only admin or super_admin can access organizations' });
+      }
+
+      const adminDb = getPrivilegedDb(req);
+      let orgsQuery = adminDb.from('organizations').select('*');
+      if (caller.isSuperAdmin) {
+        orgsQuery = orgsQuery.order('name', { ascending: true });
+      } else {
+        if (!caller.organizationId) {
+          return res.json({ success: true, tenants: [] });
+        }
+        orgsQuery = orgsQuery.eq('id', caller.organizationId);
+      }
+
+      const { data: orgs, error: orgsErr } = await orgsQuery;
+      if (orgsErr) {
+        return res.status(500).json({ success: false, error: orgsErr.message });
+      }
+
+      const orgList = Array.isArray(orgs) ? orgs : [];
+      const tenantsWithDetails = await Promise.all(
+        orgList.map(async (org: any) => {
+          const [usersRes, contactsRes, kvDetailsRes, subRes] = await Promise.all([
+            adminDb.from('profiles').select('id', { count: 'exact', head: true }).eq('organization_id', org.id),
+            adminDb.from('contacts').select('id', { count: 'exact', head: true }).eq('organization_id', org.id),
+            adminDb.from('kv_store_8405be07').select('value').eq('key', `org_details:${org.id}`).maybeSingle(),
+            adminDb.from('kv_store_8405be07').select('value').eq('key', `subscription:${org.id}`).maybeSingle(),
+          ]);
+
+          const kvDetails = (kvDetailsRes?.data?.value && typeof kvDetailsRes.data.value === 'object')
+            ? kvDetailsRes.data.value
+            : {};
+          const subPlan = (subRes?.data?.value && typeof subRes.data.value === 'object')
+            ? subRes.data.value.plan_id
+            : null;
+
+          let parsedFeatures: any[] = [];
+          try {
+            parsedFeatures = kvDetails.features || (org.features ? (typeof org.features === 'string' ? JSON.parse(org.features) : org.features) : []);
+          } catch {
+            parsedFeatures = [];
+          }
+
+          return {
+            id: org.id,
+            name: org.name,
+            domain: kvDetails.domain || org.domain || '',
+            status: org.status || 'active',
+            plan: subPlan || kvDetails.plan || org.plan || 'starter',
+            customPlanPrice: kvDetails.custom_plan_price || '',
+            logo: org.logo || '',
+            billingEmail: kvDetails.billing_email || org.billing_email || '',
+            phone: kvDetails.phone || org.phone || '',
+            address: kvDetails.address || org.address || '',
+            notes: kvDetails.notes || org.notes || '',
+            features: parsedFeatures,
+            ai_suggestions_enabled: kvDetails.ai_suggestions_enabled ?? org.ai_suggestions_enabled ?? false,
+            marketing_enabled: kvDetails.marketing_enabled ?? org.marketing_enabled ?? true,
+            inventory_enabled: kvDetails.inventory_enabled ?? org.inventory_enabled ?? true,
+            import_export_enabled: kvDetails.import_export_enabled ?? org.import_export_enabled ?? true,
+            documents_enabled: kvDetails.documents_enabled ?? org.documents_enabled ?? true,
+            project_wizards_enabled: kvDetails.project_wizards_enabled ?? org.project_wizards_enabled ?? true,
+            appointments_enabled: kvDetails.appointments_enabled ?? org.appointments_enabled ?? true,
+            createdAt: org.created_at,
+            updatedAt: org.updated_at,
+            userCount: usersRes?.count ?? 0,
+            contactsCount: contactsRes?.count ?? 0,
+          };
+        })
+      );
+
+      return res.json({ success: true, tenants: tenantsWithDetails });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message || 'Failed to load organizations' });
+    }
+  });
+
+  app.put('/api/crm/organizations/:id', async (req, res) => {
+    try {
+      const caller = await resolveExpressCaller(req);
+      if (caller.error) return res.status(caller.status).json({ success: false, error: caller.error });
+      if (!caller.isAdmin) {
+        return res.status(403).json({ success: false, error: 'Only admin or super_admin can update an organization' });
+      }
+
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        return res.status(400).json({ success: false, error: 'Missing organization id' });
+      }
+
+      const normParamId = normalizeExpressOrgId(id);
+      if (!caller.isSuperAdmin && caller.organizationId && caller.organizationId !== normParamId && caller.organizationId !== id) {
+        return res.status(403).json({ success: false, error: 'Forbidden: admins can only update their own organization' });
+      }
+
+      const data = req.body || {};
+      if (!data.name || !String(data.name).trim()) {
+        return res.status(400).json({ success: false, error: 'Organization name is required' });
+      }
+
+      const adminDb = getPrivilegedDb(req);
+      const dbData: any = {
+        name: String(data.name).trim(),
+        logo: data.logo || null,
+      };
+
+      if (caller.isSuperAdmin) {
+        if (data.status) dbData.status = data.status;
+        Object.keys(data).forEach((key) => {
+          if (key.endsWith('_enabled')) {
+            dbData[key] = Boolean(data[key]);
+          }
+        });
+      }
+
+      const { data: updatedOrg, error: updateErr } = await adminDb
+        .from('organizations')
+        .update(dbData)
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+
+      if (updateErr) {
+        return res.status(500).json({ success: false, error: updateErr.message });
+      }
+
+      const { data: existingDetailsRow } = await adminDb
+        .from('kv_store_8405be07')
+        .select('value')
+        .eq('key', `org_details:${id}`)
+        .maybeSingle();
+      const existingDetails = (existingDetailsRow?.value && typeof existingDetailsRow.value === 'object')
+        ? existingDetailsRow.value
+        : {};
+
+      const nextDetails: Record<string, any> = {
+        ...existingDetails,
+        domain: data.domain ?? existingDetails.domain ?? '',
+        billing_email: data.billingEmail ?? existingDetails.billing_email ?? '',
+        phone: data.phone ?? existingDetails.phone ?? '',
+        address: data.address ?? existingDetails.address ?? '',
+        notes: data.notes ?? existingDetails.notes ?? '',
+      };
+
+      if (caller.isSuperAdmin) {
+        nextDetails.plan = data.plan || existingDetails.plan || 'starter';
+        nextDetails.custom_plan_price = data.customPlanPrice ?? existingDetails.custom_plan_price ?? '';
+        nextDetails.features = Array.isArray(data.features) ? data.features : (existingDetails.features || []);
+      }
+
+      await adminDb.from('kv_store_8405be07').upsert({
+        key: `org_details:${id}`,
+        value: nextDetails,
+      });
+
+      if (caller.isSuperAdmin && data.plan) {
+        const { data: subRow } = await adminDb
+          .from('kv_store_8405be07')
+          .select('value')
+          .eq('key', `subscription:${id}`)
+          .maybeSingle();
+        if (subRow?.value && typeof subRow.value === 'object') {
+          await adminDb.from('kv_store_8405be07').upsert({
+            key: `subscription:${id}`,
+            value: {
+              ...subRow.value,
+              plan_id: data.plan,
+              updated_at: new Date().toISOString(),
+            },
+          });
+        }
+      }
+
+      return res.json({ success: true, tenant: updatedOrg || { id, ...dbData } });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err.message || 'Failed to update organization' });
+    }
+  });
+
   app.get('/api/settings/theme', async (req, res) => {
     try {
       const caller = await resolveExpressCaller(req);

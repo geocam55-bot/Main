@@ -34,6 +34,7 @@ import { getUserPreferencesClient, upsertUserPreferencesClient, getOrganizationS
 import { getJourneys, createJourney, updateJourney, deleteJourney, getLandingPages, createLandingPage, updateLandingPage, deleteLandingPage, getLeadScores, updateLeadScore, getScoringRules, createScoringRule, updateScoringRule, deleteScoringRule, getLeadScoreStats } from './marketing-client';
 import { getServerHeaders, getEdgeFunctionHeaders } from './server-headers';
 import { getSupabaseUrl } from './supabase/client';
+import { getNormalizedRole } from './permissions';
 
 const supabase = createClient();
 
@@ -100,7 +101,7 @@ export const authAPI = {
           .eq('id', session.user.id)
           .single();
         
-        if (profileError) {
+        if (profileError || !profile) {
           // Return session without profile data if profile fetch fails
           return { session, user: null };
         }
@@ -163,58 +164,62 @@ export const securityAPI = {
 // Tenants APIs - use direct Supabase client
 export const tenantsAPI = {
   getAll: async () => {
+    try {
+      const serverHdrs = await getServerHeaders();
+      const apiResp = await fetch('/api/crm/organizations', {
+        headers: serverHdrs,
+        credentials: 'same-origin',
+      });
+      if (apiResp.ok) {
+        const apiJson = await apiResp.json().catch(() => null);
+        if (apiJson?.success && Array.isArray(apiJson.tenants)) {
+          return { tenants: apiJson.tenants };
+        }
+      }
+    } catch {
+      // Fall back to direct Supabase query below
+    }
+
+    let isSuperAdmin = false;
+    let scopedOrgId = '';
+    try {
+      const { data: { user: authUser } } = await supabase.auth.getUser();
+      if (authUser?.id) {
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('role, organization_id')
+          .eq('id', authUser.id)
+          .maybeSingle();
+        const resolvedRole = getNormalizedRole(profile?.role || authUser.user_metadata?.role, authUser.email);
+        isSuperAdmin = resolvedRole === 'super_admin';
+        const rawOrg = String(profile?.organization_id || authUser.user_metadata?.organization_id || '').trim();
+        scopedOrgId = (!rawOrg || rawOrg === 'rona_atlantic' || rawOrg === 'org_001' || rawOrg === 'default-org' || rawOrg === 'default_org')
+          ? '34638283-7b3d-47e2-bec8-a9e600e28c4a'
+          : rawOrg;
+      }
+    } catch {}
+
     let orgs: any[] = [];
     try {
-      const { data, error } = await supabase
+      if (!isSuperAdmin && !scopedOrgId) {
+        return { tenants: [] };
+      }
+      let query = supabase
         .from('organizations')
-        .select('*')
-        .order('name', { ascending: true });
+        .select('*');
+      if (isSuperAdmin) {
+        query = query.order('name', { ascending: true });
+      } else {
+        query = query.eq('id', scopedOrgId);
+      }
+      const { data, error } = await query;
       if (!error && Array.isArray(data)) {
         orgs = data;
       }
     } catch {}
 
     if (orgs.length === 0) {
-      orgs = [
-        {
-          id: 'rona_atlantic',
-          name: 'RONA Atlantic Logistics',
-          status: 'active',
-          plan: 'enterprise',
-          domain: 'ronaatlantic.ca',
-          billing_email: 'billing@ronaatlantic.ca',
-          phone: '(902) 555-0199',
-          address: 'Dartmouth, NS',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          ai_suggestions_enabled: true,
-          marketing_enabled: true,
-          inventory_enabled: true,
-          import_export_enabled: true,
-          documents_enabled: true,
-          project_wizards_enabled: true,
-          appointments_enabled: true
-        },
-        {
-          id: '34638283-7b3d-47e2-bec8-a9e600e28c4a',
-          name: 'ProSpaces CRM',
-          status: 'active',
-          plan: 'professional',
-          domain: 'prospacescrm.com',
-          billing_email: 'admin@prospacescrm.com',
-          phone: '(800) 555-PROSPACES',
-          address: 'Halifax, NS',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          ai_suggestions_enabled: true,
-          marketing_enabled: true,
-          inventory_enabled: true,
-          import_export_enabled: true,
-          documents_enabled: true,
-          project_wizards_enabled: true,
-          appointments_enabled: true
-        }
-      ];
+      return { tenants: [] };
     }
 
     // Fetch user + contact counts from server (bypasses RLS via service role key)
@@ -378,6 +383,27 @@ export const tenantsAPI = {
     return result;
   },
   update: async (id: string, data: any) => {
+    try {
+      const serverHdrs = await getServerHeaders();
+      const apiResp = await fetch(`/api/crm/organizations/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: serverHdrs,
+        credentials: 'same-origin',
+        body: JSON.stringify(data),
+      });
+      if (apiResp.ok) {
+        return await apiResp.json();
+      }
+      if (apiResp.status === 403 || apiResp.status === 400 || apiResp.status === 401) {
+        const err = await apiResp.json().catch(() => ({ error: apiResp.statusText }));
+        throw new Error(err.error || 'Failed to update organization');
+      }
+    } catch (apiErr: any) {
+      if (apiErr?.message && (apiErr.message.includes('Forbidden') || apiErr.message.includes('required'))) {
+        throw apiErr;
+      }
+    }
+
     const hdrs = await getEdgeFunctionHeaders();
     const resp = await fetch(`${BASE}/tenants/${id}`, {
       method: 'PUT',
@@ -689,7 +715,7 @@ export const quotesAPI = {
   create: (data: any) => createQuoteClient(data),
   update: (id: string, data: any) => updateQuoteClient(id, data),
   delete: (id: string) => deleteQuoteClient(id),
-  getTrackingStatus: (id: string) => getQuoteTrackingStatusClient(id),
+  getTrackingStatus: (_id?: string) => getQuoteTrackingStatusClient(),
   fixOrganizationIds: () => fixQuoteOrganizationIds(),
 };
 

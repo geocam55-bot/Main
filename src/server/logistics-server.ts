@@ -4677,6 +4677,14 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
   // Record an email milestone notification to the customer
   app.post("/api/tracking/send-notification", async (req, res) => {
     try {
+      const supabaseInstance = getSupabase(req, true);
+      const caller = await resolveLogisticsCaller(req, supabaseInstance);
+      if (!caller.ok) {
+        return res.status(caller.status || 401).json({ success: false, error: caller.error || "Authentication required." });
+      }
+      if (!caller.isOpsWorker) {
+        return res.status(403).json({ success: false, error: "Forbidden: Operations privileges required." });
+      }
       const { deliveryId, customerEmail, milestone, trackingNumber, note } = req.body;
       if (!customerEmail || !milestone) {
         return res.status(400).json({ error: "customerEmail and milestone are required." });
@@ -4689,7 +4697,7 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
       const trackingLink = `${baseUrl}/track?num=${encodeURIComponent(trackingNumToUse)}`;
       
       const branding = resolveTenantBranding({
-        tenantId: req.body?.tenantId,
+        tenantId: req.body?.tenantId || caller.organizationId,
         tenantName: req.body?.tenantName,
         tenantCode: req.body?.tenantCode,
         tenantBadge: req.body?.tenantBadge,
@@ -4748,7 +4756,7 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
             </div>
           </div>
         `;
-        const smtpCfg = await loadSmtpConfigFromSupabase(supabase, tenantId);
+        const smtpCfg = await loadSmtpConfigFromSupabase(supabaseInstance, branding.tenantId);
         const senderAddress = smtpCfg.smtpEmail || smtpCfg.smtpUser || '';
         await sendSystemEmail({
           from: senderAddress ? `"${branding.departmentName}" <${senderAddress}>` : smtpCfg.smtpFrom,
@@ -4762,15 +4770,17 @@ CREATE POLICY "Allow all delete on trucks" ON public.trucks FOR DELETE TO public
       }
 
       try {
-        await supabase.from("customer_delivery_notifications").insert({
-          delivery_id: deliveryId || "DEL-GENERIC",
-          customer_email: customerEmail,
-          milestone,
-          subject,
-          status: "SENT",
-          tracking_link: trackingLink,
-          metadata: { note, sentAt: new Date().toISOString() }
-        });
+        if (supabaseInstance) {
+          await supabaseInstance.from("customer_delivery_notifications").insert({
+            delivery_id: deliveryId || "DEL-GENERIC",
+            customer_email: customerEmail,
+            milestone,
+            subject,
+            status: "SENT",
+            tracking_link: trackingLink,
+            metadata: { note, sentAt: new Date().toISOString() }
+          });
+        }
       } catch (insertErr) {
         console.warn("[Customer Notification] DB log warning (table may not be migrated yet):", insertErr);
       }
@@ -6848,7 +6858,7 @@ async function getFleetId(token: string): Promise<string | null> {
           (v.licensePlate && v.licensePlate.toLowerCase().includes(search)) ||
           (v.vin && v.vin.toLowerCase().includes(search)) ||
           (typeof v.driver === 'string' && v.driver.toLowerCase().includes(search)) ||
-          (v.driver?.name && typeof v.driver.name === 'string' && v.driver.name.toLowerCase().includes(search)) ||
+          (v.driver && typeof v.driver === 'object' && typeof (v.driver as any).name === 'string' && (v.driver as any).name.toLowerCase().includes(search)) ||
           (v.activeRoute?.driverName && typeof v.activeRoute.driverName === 'string' && v.activeRoute.driverName.toLowerCase().includes(search))
         );
       }

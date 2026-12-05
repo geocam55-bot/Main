@@ -461,6 +461,7 @@ export default function DeliveryQueue({
   const isDispatcherOrAdmin = ['admin', 'super_admin', 'dispatcher'].includes(userRoleNorm);
   const isViewOnly = !isDispatcherOrAdmin;
   const [boardViewMode, setBoardViewMode] = useState<'standard' | 'dragdrop'>('dragdrop');
+  const [isCopilotOpen, setIsCopilotOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('ALL');
   const [selectedDateFilter, setSelectedDateFilter] = useState(() => {
@@ -562,8 +563,7 @@ export default function DeliveryQueue({
         if (onAddOrUpdateDelivery) {
           onAddOrUpdateDelivery({
             ...delivery,
-            customerEmail: emailTarget,
-            customer_email: emailTarget
+            customerEmail: emailTarget
           });
         }
       }
@@ -924,7 +924,6 @@ export default function DeliveryQueue({
         deliveryAddress: formAddress,
         phone: formPhone,
         customerEmail: formCustomerEmail.trim(),
-        customer_email: formCustomerEmail.trim(),
         trackingNumber: formTrackingNumber || editingRecord.trackingNumber || generateTrackingNumber(),
         originBranch: formOriginBranch,
         weight: formWeight || undefined,
@@ -982,7 +981,6 @@ export default function DeliveryQueue({
         deliveryAddress: formAddress,
         phone: formPhone,
         customerEmail: formCustomerEmail.trim(),
-        customer_email: formCustomerEmail.trim(),
         trackingNumber: trackingCode,
         originBranch: formOriginBranch,
         weight: formWeight || undefined,
@@ -1156,7 +1154,7 @@ export default function DeliveryQueue({
         } else {
           // Keep active/incomplete tickets visible on the live logistics board
           const regDate = registeredDate || primaryDate;
-          if (!regDate || regDate <= selectedDateFilter || record.status === DeliveryStatus.REGISTERED || record.status === DeliveryStatus.PICKED) {
+          if (!regDate || regDate <= selectedDateFilter || record.status === DeliveryStatus.REGISTERED || record.status === DeliveryStatus.PICKED_AND_LOADED) {
             // Allow active/pending tickets to remain visible on the queue
           } else {
             return false;
@@ -1171,120 +1169,6 @@ export default function DeliveryQueue({
   return (
     <div className="space-y-6" id="delivery-queue-tab">
       
-      {/* Top action row */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h4 className="font-sans font-bold text-gray-900 tracking-tight text-xl">Lumber & Freight Logistics Board</h4>
-          <p className="text-xs text-gray-500">Search and track live status profiles of active customer deliveries across regional hubs</p>
-        </div>
-
-        {/* View Mode Toggle & Filter selections */}
-        <div className="flex flex-col sm:flex-row gap-2 max-w-2xl w-full md:w-auto items-stretch sm:items-center">
-          
-          {/* Mode Selector Toggle: Standard List vs Drag & Drop Board */}
-          <div className="bg-slate-100 p-1 rounded-xl border border-slate-200/80 flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => setBoardViewMode('standard')}
-              className={`px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition-all cursor-pointer ${
-                boardViewMode === 'standard'
-                  ? 'bg-white text-blue-900 shadow-sm border border-slate-200/60'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span>List View</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setBoardViewMode('dragdrop')}
-              className={`px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition-all cursor-pointer ${
-                boardViewMode === 'dragdrop'
-                  ? 'bg-slate-900 text-amber-400 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <TruckIcon className="h-3.5 w-3.5 text-amber-500" />
-              <span>Drag & Drop Freight Board</span>
-            </button>
-          </div>
-
-          {!isViewOnly && (
-            <button
-              type="button"
-              onClick={handleOpenAddModal}
-              className="flex items-center justify-center space-x-1 bg-blue-850 hover:bg-blue-900 text-white text-xs font-bold px-3 py-2 rounded-lg transition-colors shadow-sm cursor-pointer shrink-0"
-              id="add-delivery-ticket-btn"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Add Delivery</span>
-            </button>
-          )}
-
-          {boardViewMode === 'standard' && (
-            <>
-              {/* Search box */}
-              <div className="relative flex-1 sm:w-56">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                <input 
-                  type="text" 
-                  placeholder="Search Customer, Barcode, Inv..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-white border border-slate-200 pl-9 pr-3 py-2 text-xs rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono"
-                />
-              </div>
-
-              {/* Datepicker Filter */}
-              <div className="relative">
-                <input 
-                  type="date"
-                  value={selectedDateFilter}
-                  onChange={(e) => setSelectedDateFilter(e.target.value)}
-                  className="border border-slate-200 px-3 py-2 text-xs rounded-lg bg-white text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono w-full sm:w-auto"
-                  title="Filter deliveries by date (Delivered Date for completed, or Registration Date for pending)"
-                />
-                {selectedDateFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDateFilter('')}
-                    className="absolute right-7 top-2 text-[10px] font-bold text-red-500 hover:text-red-700 bg-white px-1 rounded"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-
-              {/* Branch selector */}
-              <select
-                value={selectedBranchFilter}
-                onChange={(e) => setSelectedBranchFilter(e.target.value)}
-                className="border border-slate-200 px-3 py-2 text-xs rounded-lg bg-white text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-              >
-                <option value="ALL">All Depot Stations</option>
-                {BRANCHES.map(b => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Logistics AI Dispatch & Route Copilot */}
-      <LogisticsAICopilot
-        deliveries={deliveries}
-        trucks={trucks}
-        currentUser={currentUser}
-        currentTenant={currentTenant}
-        onHighlightDelivery={(deliveryId) => {
-          setBoardViewMode('standard');
-          setActiveTab('ALL');
-          setSearchQuery(deliveryId);
-          setExpandedRecord(deliveryId);
-        }}
-      />
-
       {/* Main Freight Board View (Drag & Drop or Standard List) */}
       {boardViewMode === 'dragdrop' ? (
         <DragDropFreightBoard
@@ -1298,9 +1182,171 @@ export default function DeliveryQueue({
           onUpdateManualFullTrucks={onUpdateManualFullTrucks}
           isViewOnly={isViewOnly}
           onViewCargoManifest={(d) => setPreviewManifestDelivery(d)}
+          boardViewMode={boardViewMode}
+          onSetBoardViewMode={setBoardViewMode}
+          onOpenAddDelivery={handleOpenAddModal}
+          currentUser={currentUser}
+          isCopilotOpen={isCopilotOpen}
+          onToggleCopilot={() => setIsCopilotOpen(prev => !prev)}
         />
       ) : (
-        <>
+        <div className="space-y-4">
+          {/* Standard List Command Center */}
+          <div className="bg-slate-50 dark:bg-[#0A0F1D] text-slate-900 dark:text-slate-100 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-md p-4 sm:p-5 select-none font-sans space-y-4">
+            {/* Tier 1: Consolidated Command Center Header */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight font-sans">
+                  Lumber & Freight Logistics Board
+                </h2>
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
+                  <span>{deliveries.length} Total Deliveries</span>
+                  <span aria-hidden="true" className="opacity-40">·</span>
+                  <span>{filtered.length} In Current View</span>
+                  <span aria-hidden="true" className="opacity-40">·</span>
+                  <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                    Tabular List Mode
+                  </span>
+                </div>
+              </div>
+
+              {/* Action Controls Cluster */}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* View Switcher: List View vs Freight Board */}
+                <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800/90 p-1 rounded-xl border border-slate-200 dark:border-slate-700/80">
+                  <button
+                    type="button"
+                    onClick={() => setBoardViewMode('standard')}
+                    className="px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 bg-white dark:bg-slate-900 text-blue-900 dark:text-blue-400 shadow-xs cursor-pointer font-black"
+                    title="Tabular List View"
+                  >
+                    <List className="h-3.5 w-3.5" />
+                    <span>List View</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setBoardViewMode('dragdrop')}
+                    className="px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-all cursor-pointer"
+                    title="Interactive Drag & Drop Freight Board"
+                  >
+                    <TruckIcon className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Freight Board</span>
+                  </button>
+                </div>
+
+                {/* AI Copilot Toggle Button */}
+                <button
+                  type="button"
+                  onClick={() => setIsCopilotOpen(prev => !prev)}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 active:scale-95 ${
+                    isCopilotOpen
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-800'
+                  }`}
+                  title="Open Gemini AI Dispatch Copilot & Route Optimizer"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  <span>AI Copilot</span>
+                </button>
+
+                {/* Add Delivery Button */}
+                {!isViewOnly && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddModal}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white transition-all cursor-pointer shadow-xs active:scale-95 flex items-center space-x-1.5 shrink-0"
+                    title="Create a new delivery ticket"
+                    id="add-delivery-ticket-btn"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Add Delivery</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Collapsible Copilot Drawer */}
+            {isCopilotOpen && (
+              <div className="animate-fade-in">
+                <LogisticsAICopilot
+                  deliveries={deliveries}
+                  trucks={trucks}
+                  currentUser={currentUser}
+                  currentTenant={currentTenant}
+                  isOpen={true}
+                  onClose={() => setIsCopilotOpen(false)}
+                  renderBanner={false}
+                  onHighlightDelivery={(deliveryId) => {
+                    setActiveTab('ALL');
+                    setSearchQuery(deliveryId);
+                    setExpandedRecord(deliveryId);
+                  }}
+                />
+              </div>
+            )}
+
+            {/* Tier 2: Streamlined Filter Ribbon */}
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-between gap-2.5 pt-1 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Depot Selector */}
+                <select
+                  value={selectedBranchFilter}
+                  onChange={(e) => setSelectedBranchFilter(e.target.value)}
+                  aria-label="Filter by Depot Station"
+                  className="border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 font-medium"
+                >
+                  <option value="ALL">All Depot Stations ({BRANCHES.length})</option>
+                  {BRANCHES.map(b => (
+                    <option key={b.id} value={b.id}>{b.name.replace('ProSpaces ', '')}</option>
+                  ))}
+                </select>
+
+                {/* Datepicker Filter */}
+                <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Date:</span>
+                  <input 
+                    type="date"
+                    value={selectedDateFilter}
+                    onChange={(e) => setSelectedDateFilter(e.target.value)}
+                    className="bg-transparent text-xs text-slate-800 dark:text-slate-200 font-mono focus:outline-none"
+                    title="Filter deliveries by date"
+                  />
+                  {selectedDateFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDateFilter('')}
+                      className="text-[10px] font-bold text-red-500 hover:text-red-700 ml-1 px-1 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Search box */}
+              <div className="relative flex-1 sm:w-64 max-w-xs">
+                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input 
+                  type="text" 
+                  placeholder="Search Customer, Barcode, Inv..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 pl-8 pr-7 py-1.5 text-xs rounded-xl focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono text-slate-800 dark:text-slate-200"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           {/* Tabs */}
           <div className="border-b border-gray-100 flex overflow-x-auto space-x-6 pb-px">
             <button
@@ -1821,15 +1867,15 @@ export default function DeliveryQueue({
                               <p><span className="text-slate-500 font-semibold">Delivery Category:</span> <strong className="text-slate-800">{delivery.deliveryCategory || 'Retail'}</strong></p>
                               <p><span className="text-slate-500 font-semibold">Registration Date:</span> <strong className="font-mono">{formatLocalDate(delivery.registeredAt)}</strong></p>
                               <p><span className="text-slate-500 font-semibold">Scheduled Date & Slot:</span> <strong className="font-mono text-blue-800">{delivery.scheduledDate ? `${delivery.scheduledDate} (${delivery.scheduledSlot || 'AM'})` : 'Unscheduled'}</strong></p>
-                              <p><span className="text-slate-500 font-semibold">Warehouse Picker:</span> <strong className="text-slate-800">{delivery.picker || delivery.pickerName || 'Unassigned'}</strong></p>
+                              <p><span className="text-slate-500 font-semibold">Warehouse Picker:</span> <strong className="text-slate-800">{delivery.assignedPicker || (delivery as any).picker || (delivery as any).pickerName || 'Unassigned'}</strong></p>
                               {delivery.returnReason && (
                                 <p><span className="text-red-600 font-semibold">Exception Reason:</span> <strong className="text-red-800">{delivery.returnReason}</strong></p>
                               )}
                               {delivery.deliveredAt && (
                                 <p><span className="text-green-600 font-semibold">Delivered At:</span> <strong className="font-mono text-green-800">{delivery.deliveredAt}</strong></p>
                               )}
-                              {delivery.signature && (
-                                <p><span className="text-indigo-600 font-semibold">Signature:</span> <strong className="text-slate-800">{delivery.signature}</strong></p>
+                              {(delivery.customerSignature || (delivery as any).signature) && (
+                                <p><span className="text-indigo-600 font-semibold">Signature:</span> <strong className="text-slate-800">{delivery.customerSignature || (delivery as any).signature}</strong></p>
                               )}
                               {delivery.deliveryPhoto && (
                                 <p><span className="text-indigo-600 font-semibold">Proof Photo URL:</span> <a href={delivery.deliveryPhoto} target="_blank" rel="noreferrer" className="text-blue-600 underline truncate block">{delivery.deliveryPhoto}</a></p>
@@ -2351,7 +2397,7 @@ export default function DeliveryQueue({
           })
         )}
       </div>
-      </>
+      </div>
       )}
 
       {/* Add / Edit Delivery Ticket Modal */}

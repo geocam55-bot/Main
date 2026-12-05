@@ -230,7 +230,7 @@ export function BackgroundJobProcessor({ user, onNavigate }: BackgroundJobProces
                 validUntil: record.validUntil || null,
               };
 
-              await bidsAPI.createBid(bidData);
+              await bidsAPI.create(bidData);
             }
 
             successCount++;

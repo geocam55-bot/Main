@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, type ChangeEvent } from 'react';
 import { tenantsAPI } from '../utils/api';
 import type { User, Organization } from '../App';
 import { PermissionGate } from './PermissionGate';
-import { canView, canAdd, canChange, canDelete } from '../utils/permissions';
+import { canView, canAdd, canChange, canDelete, getNormalizedRole } from '../utils/permissions';
 import { CleanupUnusedOrganizations } from './CleanupUnusedOrganizations';
 import { SubscriptionAgreement } from './SubscriptionAgreement';
 import { OrganizationModuleManager } from './OrganizationModuleManager';
@@ -105,7 +105,7 @@ export function Tenants({ user, organization }: TenantsProps) {
   const [alert, setAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [viewingAgreement, setViewingAgreement] = useState<Tenant | null>(null);
   const [viewingBilling, setViewingBilling] = useState<Tenant | null>(null);
-  const [billingData, setBillingData] = useState<(Subscription & { user_email?: string; user_name?: string; user_role?: string })[]>([]);
+  const [billingData, setBillingData] = useState<(Omit<Subscription, 'plan_id' | 'status'> & { plan_id: string; status: string; user_email?: string; user_name?: string; user_role?: string })[]>([]);
   const [isBillingLoading, setIsBillingLoading] = useState(false);
   const [billingPage, setBillingPage] = useState(1);
   const billingPerPage = 10;
@@ -141,20 +141,30 @@ export function Tenants({ user, organization }: TenantsProps) {
     user_mode: 'multi',
   });
 
-  // Only super_admin can access this module
-  const canAccessTenants = canView('tenants', user.role);
+  const normalizedRole = getNormalizedRole(user.role, user.email);
+  const isSuperAdmin = normalizedRole === 'super_admin';
+  const rawUserOrgId = String(user.organization_id || user.organizationId || organization?.id || '').trim();
+  const resolvedUserOrgId =
+    (!rawUserOrgId || rawUserOrgId === 'rona_atlantic' || rawUserOrgId === 'org_001' || rawUserOrgId === 'default-org' || rawUserOrgId === 'default_org')
+      ? '34638283-7b3d-47e2-bec8-a9e600e28c4a'
+      : rawUserOrgId;
+  const canAccessTenants = canView('tenants', normalizedRole);
 
   useEffect(() => {
     if (canAccessTenants) {
       loadTenants();
     }
-  }, [canAccessTenants]);
+  }, [canAccessTenants, isSuperAdmin, resolvedUserOrgId]);
 
   const loadTenants = async () => {
     try {
       setIsLoading(true);
       const data = await tenantsAPI.getAll();
-      setTenants(data.tenants || []);
+      const allTenants: Tenant[] = data.tenants || [];
+      const scopedTenants = isSuperAdmin
+        ? allTenants
+        : allTenants.filter((t) => t.id === resolvedUserOrgId || (rawUserOrgId && t.id === rawUserOrgId));
+      setTenants(scopedTenants);
     } catch (error) {
       showAlert('error', 'Failed to load tenants');
     } finally {
@@ -168,6 +178,10 @@ export function Tenants({ user, organization }: TenantsProps) {
   };
 
   const handleOpenDialog = async (tenant?: Tenant) => {
+    if (!tenant && !isSuperAdmin) {
+      showAlert('error', 'Only Super Administrators can create new organizations');
+      return;
+    }
     if (tenant) {
       setEditingTenant(tenant);
 
@@ -240,22 +254,29 @@ export function Tenants({ user, organization }: TenantsProps) {
         dynamicFlags[key] = Boolean(formData[key]);
       });
 
-      const tenantData = {
+      const tenantData: Record<string, any> = {
         name: formData.name,
         domain: formData.domain,
-        status: formData.status,
-        plan: formData.plan,
-        customPlanPrice: formData.customPlanPrice,
         billingEmail: formData.billingEmail,
         phone: formData.phone,
         address: formData.address,
         notes: formData.notes,
-        features: getPlanFeatures(formData.plan),
         logo: formData.logo,
-        ...dynamicFlags,
       };
 
+      if (isSuperAdmin) {
+        tenantData.status = formData.status;
+        tenantData.plan = formData.plan;
+        tenantData.customPlanPrice = formData.customPlanPrice;
+        tenantData.features = getPlanFeatures(formData.plan);
+        Object.assign(tenantData, dynamicFlags);
+      }
+
       if (editingTenant) {
+        if (!isSuperAdmin && editingTenant.id !== resolvedUserOrgId && editingTenant.id !== rawUserOrgId) {
+          showAlert('error', 'You can only update your own organization');
+          return;
+        }
         await tenantsAPI.update(editingTenant.id, tenantData);
         // Save user mode to KV
         try {
@@ -265,6 +286,10 @@ export function Tenants({ user, organization }: TenantsProps) {
         }
         showAlert('success', 'Organization updated successfully');
       } else {
+        if (!isSuperAdmin) {
+          showAlert('error', 'Only Super Administrators can create new organizations');
+          return;
+        }
         const result = await tenantsAPI.create(tenantData);
         // tenantsAPI.create already sets mode to 'multi', but if user toggled it in the form, update
         if (result?.tenant?.id && formData.user_mode !== 'multi') {
@@ -279,14 +304,18 @@ export function Tenants({ user, organization }: TenantsProps) {
 
       setShowDialog(false);
       loadTenants();
-    } catch (error) {
-      showAlert('error', 'Failed to save organization');
+    } catch (error: any) {
+      showAlert('error', error?.message || 'Failed to save organization');
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    if (!isSuperAdmin) {
+      showAlert('error', 'Only Super Administrators can delete organizations');
+      return;
+    }
     if (!confirm('Are you sure you want to delete this organization? This action cannot be undone and will affect all users in this organization.')) {
       return;
     }
@@ -451,7 +480,7 @@ export function Tenants({ user, organization }: TenantsProps) {
         <Alert variant="destructive" className="max-w-md">
           <Lock className="h-4 w-4" />
           <AlertDescription>
-            Access Denied. Only Super Administrators can manage tenant organizations.
+            Access Denied. You do not have permission to view organizations.
           </AlertDescription>
         </Alert>
       </div>
@@ -695,7 +724,7 @@ export function Tenants({ user, organization }: TenantsProps) {
   }
 
   return (
-    <PermissionGate user={user} module="tenants" action="view">
+    <PermissionGate user={{ ...user, role: normalizedRole }} module="tenants" action="view">
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-4">
@@ -705,7 +734,7 @@ export function Tenants({ user, organization }: TenantsProps) {
             totalOrganizations={stats.total}
             activeOrganizations={stats.active}
             onRefreshOrganizations={loadTenants}
-            onOpenAddOrganization={() => handleOpenDialog()}
+            onOpenAddOrganization={isSuperAdmin ? () => handleOpenDialog() : undefined}
             onOpenSearchExample={(query) => {
               setStatusFilter('all');
               setSearchQuery(query);
@@ -724,7 +753,7 @@ export function Tenants({ user, organization }: TenantsProps) {
           <Button variant="outline" onClick={() => loadTenants()} title="Refresh data">
             Refresh
           </Button>
-          {canAdd('tenants', user.role) && (
+          {isSuperAdmin && canAdd('tenants', normalizedRole) && (
             <Button onClick={() => handleOpenDialog()}>
               <Plus className="h-4 w-4 mr-2" />
               Add Organization
@@ -838,7 +867,7 @@ export function Tenants({ user, organization }: TenantsProps) {
             <CardContent className="py-12 text-center">
               <Building2 className="h-12 w-12 mx-auto mb-4 text-gray-300" />
               <p className="text-muted-foreground">No organizations found</p>
-              {canAdd('tenants', user.role) && (
+              {isSuperAdmin && canAdd('tenants', normalizedRole) && (
                 <Button className="mt-4" onClick={() => handleOpenDialog()}>
                   <Plus className="h-4 w-4 mr-2" />
                   Create Your First Organization
@@ -903,7 +932,7 @@ export function Tenants({ user, organization }: TenantsProps) {
                           )}
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          {user?.role === 'SUPERADMIN' && (
+                          {isSuperAdmin && (
                             <DropdownMenuItem onClick={() => setViewingAgreement(tenant)} disabled={isDeleting === tenant.id}>
                               <FileText className="h-4 w-4 mr-2" />
                               View Agreement
@@ -913,13 +942,13 @@ export function Tenants({ user, organization }: TenantsProps) {
                             <CreditCard className="h-4 w-4 mr-2" />
                             View Billing
                           </DropdownMenuItem>
-                          {canChange('tenants', user.role) && (
+                          {canChange('tenants', normalizedRole) && (
                             <DropdownMenuItem onClick={() => handleOpenDialog(tenant)} disabled={isDeleting === tenant.id}>
                               <Edit className="h-4 w-4 mr-2" />
                               Edit
                             </DropdownMenuItem>
                           )}
-                          {canDelete('tenants', user.role) && (
+                          {isSuperAdmin && canDelete('tenants', normalizedRole) && (
                             <DropdownMenuItem
                               className="text-red-600"
                               onClick={() => handleDelete(tenant.id)}
@@ -1094,7 +1123,8 @@ export function Tenants({ user, organization }: TenantsProps) {
               </div>
             </div>
 
-            {/* Subscription */}
+            {/* Subscription (Super Admin only) */}
+            {isSuperAdmin && (
             <div className="space-y-4">
               <h3 className="text-sm text-foreground">Subscription & Features</h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1165,8 +1195,10 @@ export function Tenants({ user, organization }: TenantsProps) {
                 </div>
               </div>
             </div>
+            )}
 
-            {/* Dynamic Modules Access */}
+            {/* Dynamic Modules Access (Super Admin only) */}
+            {isSuperAdmin && (
             <div className="space-y-4">
               <h3 className="text-sm text-foreground">Modules Access</h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1187,6 +1219,7 @@ export function Tenants({ user, organization }: TenantsProps) {
                 })}
               </div>
             </div>
+            )}
 
             {/* User Mode */}
             <div className="space-y-4">
@@ -1253,13 +1286,15 @@ export function Tenants({ user, organization }: TenantsProps) {
         </DialogContent>
       </Dialog>
 
-      {/* Module Manager */}
-      {user.role === 'super_admin' && (
+      {/* Module Manager (Super Admin only) */}
+      {isSuperAdmin && (
         <OrganizationModuleManager user={user} />
       )}
 
-      {/* Cleanup Unused Organizations */}
-      <CleanupUnusedOrganizations />
+      {/* Cleanup Unused Organizations (Super Admin only) */}
+      {isSuperAdmin && (
+        <CleanupUnusedOrganizations />
+      )}
     </div>
     </PermissionGate>
   );

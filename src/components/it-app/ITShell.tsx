@@ -90,7 +90,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'home', label: 'Home', icon: LayoutDashboard, color: 'text-slate-600', bgColor: 'bg-slate-100' },
   { id: 'contacts',       label: 'Contacts',             icon: UsersIcon,  color: 'text-sky-600',     bgColor: 'bg-sky-50',     module: 'contacts' },
   { id: 'users',          label: 'Users',                icon: UserCog,    color: 'text-violet-600',  bgColor: 'bg-violet-50',  module: 'users' },
-  { id: 'tenants',        label: 'Organizations',        icon: Building2,  color: 'text-indigo-600',  bgColor: 'bg-indigo-50',  superAdminOnly: true, module: 'tenants' },
+  { id: 'tenants',        label: 'Organizations',        icon: Building2,  color: 'text-indigo-600',  bgColor: 'bg-indigo-50',  module: 'tenants' },
   { id: 'security',       label: 'Security',             icon: Shield,     color: 'text-purple-600',  bgColor: 'bg-purple-50',  module: 'security' },
   { id: 'audit-log',      label: 'Audit Log',            icon: History,    color: 'text-fuchsia-600', bgColor: 'bg-fuchsia-50', module: 'security' },
   { id: 'settings',       label: 'Settings',             icon: Settings,   color: 'text-slate-600',   bgColor: 'bg-slate-100',  module: 'settings' },
@@ -148,12 +148,11 @@ export function ITShell({ user, accessToken, onLogout }: ITShellProps) {
     isSuperAdmin ||
     normalizedRole === 'admin' ||
     roleStr === 'admin' ||
-    roleStr.includes('admin') ||
-    emailStr.includes('admin');
+    roleStr.includes('admin');
 
   const hasNavAccess = useCallback((item: NavItem) => {
-    if (isAdmin || isSuperAdmin) return true;
     if (item.superAdminOnly && !isSuperAdmin) return false;
+    if (isAdmin || isSuperAdmin) return true;
     if (item.module && !canView(item.module, currentUser.role)) return false;
     return true;
   }, [isSuperAdmin, isAdmin, currentUser.role]);
@@ -340,7 +339,7 @@ export function ITShell({ user, accessToken, onLogout }: ITShellProps) {
       {/* ── Main content ── */}
       <main className="flex-1 overflow-auto text-slate-900 dark:text-slate-100" style={{ background: 'var(--gradient, var(--color-background))' }}>
         {currentView === 'home' && (
-          <HomeView user={currentUser} navItems={visibleNavItems} onNavigate={handleNavigate} />
+          <HomeView user={currentUser} isSuperAdmin={isSuperAdmin} navItems={visibleNavItems} onNavigate={handleNavigate} />
         )}
 
         <ErrorBoundary>
@@ -367,10 +366,12 @@ export function ITShell({ user, accessToken, onLogout }: ITShellProps) {
 /* ── Home / dashboard view ── */
 function HomeView({
   user,
+  isSuperAdmin,
   navItems,
   onNavigate,
 }: {
   user: User;
+  isSuperAdmin: boolean;
   navItems: NavItem[];
   onNavigate: (view: ITView) => void;
 }) {
@@ -379,7 +380,7 @@ function HomeView({
   const cardMeta: Record<string, { description: string; gradient: string; iconBg: string }> = {
     contacts:        { description: 'View and manage shared CRM contacts inside IT Space while following the current space access rules.', gradient: 'from-sky-500 to-cyan-600', iconBg: 'bg-sky-50 text-sky-600 border-sky-200 dark:bg-sky-500/10 dark:text-sky-400 dark:border-sky-500/20' },
     users:           { description: 'Manage user accounts, roles, space access, and team member access across the platform.',            gradient: 'from-violet-500 to-indigo-600', iconBg: 'bg-violet-50 text-violet-600 border-violet-200 dark:bg-violet-500/10 dark:text-violet-400 dark:border-violet-500/20' },
-    tenants:         { description: 'Create and manage organizations, configure org-level settings, and control tenant access.',        gradient: 'from-indigo-500 to-blue-600', iconBg: 'bg-indigo-50 text-indigo-600 border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-400 dark:border-indigo-500/20' },
+    tenants:         { description: isSuperAdmin ? 'Create and manage organizations, configure org-level settings, and control tenant access.' : 'View and manage your organization details and settings.', gradient: 'from-indigo-500 to-blue-600', iconBg: 'bg-indigo-50 text-indigo-600 border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-400 dark:border-indigo-500/20' },
     security:        { description: 'Configure space access, security policies, two-factor authentication, session controls, and IP whitelists.', gradient: 'from-purple-500 to-violet-600', iconBg: 'bg-purple-50 text-purple-600 border-purple-200 dark:bg-purple-500/10 dark:text-purple-400 dark:border-purple-500/20' },
     'audit-log':     { description: 'Review a complete audit trail of user actions, data changes, and system events.',              gradient: 'from-fuchsia-500 to-pink-600', iconBg: 'bg-fuchsia-50 text-fuchsia-600 border-fuchsia-200 dark:bg-fuchsia-500/10 dark:text-fuchsia-400 dark:border-fuchsia-500/20' },
     settings:        { description: 'Global platform settings, custom fields, workflow automation, and system configuration.',       gradient: 'from-slate-500 to-gray-600', iconBg: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-500/10 dark:text-slate-300 dark:border-slate-500/20' },

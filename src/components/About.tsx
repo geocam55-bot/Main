@@ -157,7 +157,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -177,7 +177,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -213,7 +213,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -249,7 +249,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -277,7 +277,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -296,7 +296,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -352,7 +352,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -430,7 +430,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -479,7 +479,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -511,7 +511,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >
@@ -546,7 +546,7 @@ export function About({ onClose }: AboutProps) {
         <div 
           className="rounded-xl shadow-sm border p-6 mb-6"
           style={{ 
-            backgroundColor: theme.colors.cardBackground,
+            backgroundColor: theme.colors.card,
             borderColor: theme.colors.border 
           }}
         >

@@ -282,4 +282,24 @@ describe('space-based permissions', () => {
     expect(canView('dashboard', 'marketing')).toBe(true);
     expect(canView('contacts', 'marketing')).toBe(true);
   });
+
+  it('restricts admin organizations (tenants) permissions to view and edit only while keeping super_admin full access', () => {
+    refreshPermissionsFromStorage();
+
+    expect(canView('tenants', 'admin')).toBe(true);
+    expect(canChange('tenants', 'admin')).toBe(true);
+    expect(canAdd('tenants', 'admin')).toBe(false);
+
+    const adminTenantsDefault = getDefaultPermission('tenants', 'admin');
+    expect(adminTenantsDefault.visible).toBe(true);
+    expect(adminTenantsDefault.change).toBe(true);
+    expect(adminTenantsDefault.add).toBe(false);
+    expect(adminTenantsDefault.delete).toBe(false);
+
+    const superAdminTenantsDefault = getDefaultPermission('tenants', 'super_admin');
+    expect(superAdminTenantsDefault.visible).toBe(true);
+    expect(superAdminTenantsDefault.add).toBe(true);
+    expect(superAdminTenantsDefault.change).toBe(true);
+    expect(superAdminTenantsDefault.delete).toBe(true);
+  });
 });

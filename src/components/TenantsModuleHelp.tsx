@@ -6,7 +6,7 @@ interface TenantsModuleHelpProps {
   totalOrganizations: number;
   activeOrganizations: number;
   onRefreshOrganizations: () => void;
-  onOpenAddOrganization: () => void;
+  onOpenAddOrganization?: () => void;
   onOpenSearchExample: (query: string) => void;
   onClearSearchAndFilters: () => void;
   onShowActiveOnly: () => void;
@@ -25,6 +25,17 @@ export function TenantsModuleHelp({
   onOpenAgreementView,
 }: TenantsModuleHelpProps) {
   const processStages = 'Discovery -> Scope Lock -> Estimate -> Approval -> Handoff';
+
+  const actions = [
+    { label: 'Show Latest Organizations', icon: RefreshCw, variant: 'outline' as const, onClick: onRefreshOrganizations },
+    ...(onOpenAddOrganization
+      ? [{ label: 'Open Add Organization Form', icon: Plus, variant: 'outline' as const, onClick: onOpenAddOrganization }]
+      : []),
+    { label: 'Open Search Example', icon: Search, variant: 'outline' as const, onClick: () => onOpenSearchExample('acme') },
+    { label: 'Show Active Organizations', icon: Shield, variant: 'outline' as const, onClick: onShowActiveOnly },
+    { label: 'Open Agreement View', icon: FileText, variant: 'outline' as const, onClick: onOpenAgreementView },
+    { label: 'Clear Search and Filters', icon: Search, onClick: onClearSearchAndFilters, fullWidth: true },
+  ];
 
   return (
     <InteractiveModuleHelp
@@ -53,14 +64,7 @@ export function TenantsModuleHelp({
         { label: 'Active', value: activeOrganizations },
         { label: 'Workflow', value: processStages, variant: 'outline' },
       ]}
-      actions={[
-        { label: 'Show Latest Organizations', icon: RefreshCw, variant: 'outline', onClick: onRefreshOrganizations },
-        { label: 'Open Add Organization Form', icon: Plus, variant: 'outline', onClick: onOpenAddOrganization },
-        { label: 'Open Search Example', icon: Search, variant: 'outline', onClick: () => onOpenSearchExample('acme') },
-        { label: 'Show Active Organizations', icon: Shield, variant: 'outline', onClick: onShowActiveOnly },
-        { label: 'Open Agreement View', icon: FileText, variant: 'outline', onClick: onOpenAgreementView },
-        { label: 'Clear Search and Filters', icon: Search, onClick: onClearSearchAndFilters, fullWidth: true },
-      ]}
+      actions={actions}
     />
   );
 }

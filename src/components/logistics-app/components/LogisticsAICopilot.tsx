@@ -22,6 +22,9 @@ interface LogisticsAICopilotProps {
   currentUser?: User;
   currentTenant?: Tenant | null;
   onHighlightDelivery?: (deliveryId: string) => void;
+  isOpen?: boolean;
+  onClose?: () => void;
+  renderBanner?: boolean;
 }
 
 export function LogisticsAICopilot({
@@ -30,8 +33,16 @@ export function LogisticsAICopilot({
   currentUser,
   currentTenant,
   onHighlightDelivery,
+  isOpen: controlledIsOpen,
+  onClose,
+  renderBanner = true,
 }: LogisticsAICopilotProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [internalIsOpen, setInternalIsOpen] = useState(false);
+  const isEffectiveOpen = controlledIsOpen !== undefined ? controlledIsOpen : internalIsOpen;
+  const setOpen = (val: boolean) => {
+    setInternalIsOpen(val);
+    if (!val && onClose) onClose();
+  };
   const [mode, setMode] = useState<'dispatch-qa' | 'route-optimize' | 'polish-pod'>('dispatch-qa');
   const [question, setQuestion] = useState('');
   const [rawNotes, setRawNotes] = useState('');
@@ -95,9 +106,9 @@ export function LogisticsAICopilot({
             id: t.id,
             name: t.name,
             driver: t.driver,
-            homeBranch: t.homeBranch,
-            capacity: t.capacity,
-            status: t.status,
+            homeBranch: (t as any).homeBranch || t.branchId || '',
+            capacity: (t as any).capacity || (t as any).weightCapacityLbs || '',
+            status: (t as any).status || 'active',
           })),
           tenantId: currentTenant?.id,
         },
@@ -117,7 +128,8 @@ export function LogisticsAICopilot({
     setTimeout(() => setCopiedField(null), 1800);
   };
 
-  if (!isOpen) {
+  if (!isEffectiveOpen) {
+    if (!renderBanner) return null;
     return (
       <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white rounded-2xl p-3.5 shadow-sm border border-indigo-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -137,7 +149,7 @@ export function LogisticsAICopilot({
           <button
             type="button"
             onClick={() => {
-              setIsOpen(true);
+              setOpen(true);
               handleRun('route-optimize');
             }}
             className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
@@ -147,7 +159,7 @@ export function LogisticsAICopilot({
           </button>
           <button
             type="button"
-            onClick={() => setIsOpen(true)}
+            onClick={() => setOpen(true)}
             className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
           >
             <MessageSquare className="h-3.5 w-3.5" />
@@ -159,7 +171,7 @@ export function LogisticsAICopilot({
   }
 
   return (
-    <div className="bg-white border border-indigo-200 rounded-2xl shadow-md overflow-hidden">
+    <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/80 rounded-2xl shadow-md overflow-hidden">
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Sparkles className="h-4 w-4 text-amber-400" />
@@ -199,9 +211,9 @@ export function LogisticsAICopilot({
           </button>
           <button
             type="button"
-            onClick={() => setIsOpen(false)}
+            onClick={() => setOpen(false)}
             className="ml-2 p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
-            title="Minimize Copilot"
+            title="Close Copilot"
           >
             <X className="h-4 w-4" />
           </button>

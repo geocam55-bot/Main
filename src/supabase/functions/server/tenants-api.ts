@@ -22,7 +22,7 @@ function extractUserToken(c: any): string | null {
   return null;
 }
 
-async function authenticateSuperAdmin(c: any) {
+async function authenticateAdminOrSuperAdmin(c: any) {
   const supabase = getSupabase();
   const token = extractUserToken(c);
   if (!token) return { error: 'Missing auth token', status: 401, supabase };
@@ -31,13 +31,22 @@ async function authenticateSuperAdmin(c: any) {
   if (authError || !user) return { error: 'Unauthorized: ' + (authError?.message || 'No user'), status: 401, supabase };
 
   const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).single();
-  const role = profile?.role || user.user_metadata?.role || 'standard_user';
+  const role = String(profile?.role || user.user_metadata?.role || 'standard_user').toLowerCase().trim();
 
-  if (role !== 'super_admin') {
-    return { error: 'Forbidden: super_admin required', status: 403, supabase };
+  if (role !== 'super_admin' && role !== 'admin') {
+    return { error: 'Forbidden: admin or super_admin required', status: 403, supabase };
   }
 
-  return { error: null, status: 200, supabase, user, profile: { ...profile, role } };
+  return { error: null, status: 200, supabase, user, profile: { ...profile, role }, isSuperAdmin: role === 'super_admin' };
+}
+
+async function authenticateSuperAdmin(c: any) {
+  const auth = await authenticateAdminOrSuperAdmin(c);
+  if (auth.error) return auth;
+  if (!auth.isSuperAdmin) {
+    return { error: 'Forbidden: super_admin required', status: 403, supabase: auth.supabase };
+  }
+  return auth;
 }
 
 export function tenantsAPI(app: Hono) {
@@ -55,7 +64,7 @@ export function tenantsAPI(app: Hono) {
       const { data: profile } = await supabase.from('profiles').select('role, organization_id').eq('id', user.id).single();
       const role = String(profile?.role || user.user_metadata?.role || 'standard_user').toLowerCase();
 
-      if (role === 'super_admin' || role === 'admin') {
+      if (role === 'super_admin') {
         const { data: orgs, error } = await supabase
           .from('organizations')
           .select('*')
@@ -147,24 +156,28 @@ export function tenantsAPI(app: Hono) {
   // ── UPDATE ORGANIZATION ───────────────────────────────────────────────
   app.put(`${PREFIX}/tenants/:id`, async (c) => {
     try {
-      const auth = await authenticateSuperAdmin(c);
+      const auth = await authenticateAdminOrSuperAdmin(c);
       if (auth.error) return c.json({ error: auth.error }, auth.status as any);
 
       const id = c.req.param('id');
+      if (!auth.isSuperAdmin && auth.profile?.organization_id !== id) {
+        return c.json({ error: 'Forbidden: admins can only update their own organization' }, 403);
+      }
       const data = await c.req.json();
 
       const dbData: any = {
         name: data.name,
-        status: data.status,
         logo: data.logo || null,
       };
 
-      // Dynamically include all properties ending in _enabled
-      Object.keys(data).forEach(key => {
-        if (key.endsWith('_enabled')) {
-          dbData[key] = data[key];
-        }
-      });
+      if (auth.isSuperAdmin) {
+        if (data.status) dbData.status = data.status;
+        Object.keys(data).forEach(key => {
+          if (key.endsWith('_enabled')) {
+            dbData[key] = data[key];
+          }
+        });
+      }
 
       const { data: org, error } = await auth.supabase
         .from('organizations')
@@ -177,24 +190,28 @@ export function tenantsAPI(app: Hono) {
         return c.json({ error: error.message, code: error.code }, 500);
       }
 
-      // Save extra fields to KV
+      // Save extra fields to KV (admins only update safe profile metadata)
       try {
-        const extraFields = {
-          domain: data.domain || '',
-          billing_email: data.billingEmail || '',
-          phone: data.phone || '',
-          address: data.address || '',
-          plan: data.plan || 'starter',
-          custom_plan_price: data.customPlanPrice || '',
-          notes: data.notes || '',
-          features: data.features || [],
+        const existingDetails: any = (await kv.get(`org_details:${id}`)) || {};
+        const extraFields: any = {
+          ...existingDetails,
+          domain: data.domain ?? existingDetails.domain ?? '',
+          billing_email: data.billingEmail ?? existingDetails.billing_email ?? '',
+          phone: data.phone ?? existingDetails.phone ?? '',
+          address: data.address ?? existingDetails.address ?? '',
+          notes: data.notes ?? existingDetails.notes ?? '',
         };
+        if (auth.isSuperAdmin) {
+          extraFields.plan = data.plan || existingDetails.plan || 'starter';
+          extraFields.custom_plan_price = data.customPlanPrice ?? existingDetails.custom_plan_price ?? '';
+          extraFields.features = data.features || existingDetails.features || [];
+        }
         await kv.set(`org_details:${id}`, extraFields);
       } catch (kvErr: any) {
       }
 
-      // Sync plan to subscription KV so Billing page stays in sync
-      if (data.plan) {
+      // Sync plan to subscription KV so Billing page stays in sync (super_admin only)
+      if (auth.isSuperAdmin && data.plan) {
         try {
           const sub: any = await kv.get(`subscription:${id}`);
           if (sub) {

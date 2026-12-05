@@ -5,13 +5,14 @@ import {
   Truck as TruckIcon, Package, Search, Filter, CheckCircle2, 
   AlertTriangle, Lock, Unlock, ArrowRight, RotateCcw, Plus, X, 
   ChevronDown, ChevronUp, Layers, Sparkles, MapPin, User, Clock, ShieldCheck, Check,
-  Calendar, Sun, Moon, ChevronLeft, ChevronRight, BarChart3, Zap, Store, Maximize2, Eye, Camera, Info, ExternalLink, FileText, MoreVertical, Mail
+  Calendar, Sun, Moon, ChevronLeft, ChevronRight, BarChart3, Zap, Store, Maximize2, Eye, Camera, Info, ExternalLink, FileText, MoreVertical, Mail, List
 } from 'lucide-react';
 import { isTruckAssignedToBranch } from '../lib/mapHelpers';
 import { rolloverUncompletedDeliveries, DEFAULT_STORE_CONFIG } from '../lib/schedulingUtils';
 import { getTruckImage } from '../lib/truckImages';
 import { getEffectivePdfUrl, openScannedDocumentInNewTab } from './DeliveryQueue';
 import { PhysicalDocumentModal } from './PhysicalDocumentModal';
+import { LogisticsAICopilot } from './LogisticsAICopilot';
 import { toast } from 'sonner';
 import { getServerHeaders } from '../../../utils/server-headers';
 
@@ -26,6 +27,13 @@ interface DragDropFreightBoardProps {
   manualFullTrucks?: Record<string, boolean>;
   onUpdateManualFullTrucks?: (updated: Record<string, boolean>) => void;
   isViewOnly?: boolean;
+  onViewCargoManifest?: (d: DeliveryRecord) => void;
+  boardViewMode?: 'standard' | 'dragdrop';
+  onSetBoardViewMode?: (mode: 'standard' | 'dragdrop') => void;
+  onOpenAddDelivery?: () => void;
+  currentUser?: AppUser;
+  isCopilotOpen?: boolean;
+  onToggleCopilot?: () => void;
 }
 
 // Helper to robustly match delivery assignedTruck to a fleet truck (handling ID, name, number, or prefix variations like "1901" vs "1901 - Elmsdale HH")
@@ -138,7 +146,7 @@ export function getTruckGpsInfo(truck: Truck, branches: Branch[] = []) {
   const branchObj = branches.find(b => b.id === truck.branchId);
   const depotName = branchObj ? formatBranchDisplayName(branchObj, branches) : formatBranchDisplayName(truck.branchId || 'Depot', branches);
 
-  const idOrName = ((truck.id || '') + ' ' + (truck.name || '') + ' ' + (truck.type || '') + ' ' + (truck.homeDepot || '')).toLowerCase();
+  const idOrName = ((truck.id || '') + ' ' + (truck.name || '') + ' ' + (truck.type || '') + ' ' + ((truck as any).homeDepot || '')).toLowerCase();
   const isAlmon = idOrName.includes('2401') || idOrName.includes('almon');
   const is1903 = idOrName.includes('1903');
   const isElmsdale = !isAlmon && (is1903 || idOrName.includes('elmsdale') || idOrName.includes('03485'));
@@ -342,8 +350,20 @@ export default function DragDropFreightBoard({
   currentTenant,
   manualFullTrucks,
   onUpdateManualFullTrucks,
-  isViewOnly = false
+  isViewOnly = false,
+  onViewCargoManifest,
+  boardViewMode = 'dragdrop',
+  onSetBoardViewMode,
+  onOpenAddDelivery,
+  currentUser,
+  isCopilotOpen: controlledCopilotOpen,
+  onToggleCopilot,
 }: DragDropFreightBoardProps) {
+  // Copilot toggle state
+  const [localCopilotOpen, setLocalCopilotOpen] = useState(false);
+  const isCopilotOpen = controlledCopilotOpen !== undefined ? controlledCopilotOpen : localCopilotOpen;
+  const toggleCopilot = onToggleCopilot || (() => setLocalCopilotOpen(prev => !prev));
+
   // Manual FULL trucks from parent or local fallback
   const [localFullTruckIds, setLocalFullTruckIds] = useState<Record<string, boolean>>({});
   const fullTruckIds = manualFullTrucks !== undefined ? manualFullTrucks : localFullTruckIds;
@@ -1406,7 +1426,7 @@ export default function DragDropFreightBoard({
                         <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                         <span className="font-extrabold">{truck.name}</span>
                       </div>
-                      <div className="text-[10px] text-slate-400 font-normal">{truck.driverName || 'Unassigned Driver'}</div>
+                      <div className="text-[10px] text-slate-400 font-normal">{truck.driver || (truck as any).driverName || 'Unassigned Driver'}</div>
                     </td>
 
                     {currentWeekDays.map(d => {
@@ -1455,263 +1475,329 @@ export default function DragDropFreightBoard({
   };
 
   return (
-    <div className="bg-slate-50 text-slate-900 rounded-2xl border border-slate-200/90 shadow-lg p-4 sm:p-6 select-none font-sans space-y-6">
+    <div className="bg-slate-50 dark:bg-[#0A0F1D] text-slate-900 dark:text-slate-100 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-md p-4 sm:p-5 select-none font-sans space-y-4">
       
-      {/* Top Freight Board Header Bar (Light View Screen) */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
+      {/* Tier 1: Consolidated Command Center Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
         <div>
-          <div className="flex items-center space-x-2.5">
-            <div className="w-3 h-3 rounded-full bg-amber-500 animate-pulse"></div>
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight uppercase font-mono">
-              Freight board
-            </h2>
+          <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight font-sans">
+            Lumber & Freight Logistics Board
+          </h2>
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
+            <span>{activeTrucks.length} Active Fleet Trucks</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>{unassignedDeliveries.length} Unassigned Freight</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span className={unassignedDeliveries.length === 0 ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-amber-600 dark:text-amber-400 font-semibold"}>
+              {unassignedDeliveries.length === 0 ? 'All Freight Dispatched' : `${unassignedDeliveries.length} in Queue`}
+            </span>
           </div>
-          <p className="text-xs text-slate-500 mt-1 font-medium">
-            Drag a delivery onto a truck to load it or switch to Week View to analyze upcoming capacity
-          </p>
         </div>
 
-        {/* Header Controls: View Mode Switcher & Rollover Action */}
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Day / Week View Mode Segmented Controls */}
-          <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+        {/* Action Controls Cluster */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Unified View Switcher: List vs Day Board vs Week Capacity */}
+          <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800/90 p-1 rounded-xl border border-slate-200 dark:border-slate-700/80">
+            {onSetBoardViewMode && (
+              <button
+                type="button"
+                onClick={() => onSetBoardViewMode('standard')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition-all cursor-pointer ${
+                  boardViewMode === 'standard'
+                    ? 'bg-white dark:bg-slate-900 text-blue-900 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+                title="Switch to Tabular List View"
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>List View</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setViewMode('day')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold font-mono transition-all cursor-pointer flex items-center space-x-1.5 active:scale-95 ${
-                viewMode === 'day'
-                  ? 'bg-slate-900 text-white shadow-2xs font-extrabold'
-                  : 'text-slate-600 hover:text-slate-900'
+              onClick={() => {
+                if (onSetBoardViewMode) onSetBoardViewMode('dragdrop');
+                setViewMode('day');
+              }}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition-all cursor-pointer ${
+                boardViewMode === 'dragdrop' && viewMode === 'day'
+                  ? 'bg-slate-900 dark:bg-slate-950 text-amber-400 shadow-xs border border-amber-500/30 font-black'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
+              title="Interactive Drag & Drop Freight Board"
             >
               <Clock className="h-3.5 w-3.5 text-amber-400" />
-              <span>DAY VIEW</span>
+              <span>Day Board</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setViewMode('week')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold font-mono transition-all cursor-pointer flex items-center space-x-1.5 active:scale-95 ${
-                viewMode === 'week'
-                  ? 'bg-blue-600 text-white shadow-2xs font-extrabold'
-                  : 'text-slate-600 hover:text-slate-900'
+              onClick={() => {
+                if (onSetBoardViewMode) onSetBoardViewMode('dragdrop');
+                setViewMode('week');
+              }}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition-all cursor-pointer ${
+                boardViewMode === 'dragdrop' && viewMode === 'week'
+                  ? 'bg-blue-600 text-white shadow-xs font-black'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
+              title="7-Day Fleet Capacity & Schedule Matrix"
             >
               <Calendar className="h-3.5 w-3.5 text-blue-200" />
-              <span>WEEK VIEW</span>
+              <span>Week View</span>
             </button>
           </div>
 
-          {/* Auto-Rollover Button */}
+          {/* Rollover Incomplete Button */}
           <button
             type="button"
             onClick={handleTriggerRollover}
-            className="px-3.5 py-2 rounded-xl text-xs font-black font-mono bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-slate-950 border border-amber-600 transition-all cursor-pointer shadow-xs active:scale-95 flex items-center space-x-1.5"
+            className="px-3 py-2 rounded-xl text-xs font-bold font-mono bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 transition-all cursor-pointer shadow-xs active:scale-95 flex items-center space-x-1.5 shrink-0"
             title="Move uncompleted past deliveries to the first available slot in the next day"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>⚡ ROLL OVER INCOMPLETE</span>
+            <span>Rollover Incomplete</span>
           </button>
 
-          {/* Counter Summary Stats */}
-          <div className="hidden sm:flex items-center space-x-4 bg-white border border-slate-200/90 px-3.5 py-1.5 rounded-xl font-mono shadow-2xs">
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">TRUCKS</span>
-              <span className="text-base font-black text-blue-600">{activeTrucks.length}</span>
-            </div>
-            <div className="h-3.5 w-px bg-slate-200"></div>
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">UNASSIGNED</span>
-              <span className="text-base font-black text-amber-600">{unassignedDeliveries.length}</span>
-            </div>
-          </div>
+          {/* AI Dispatch Copilot Toggle Button */}
+          <button
+            type="button"
+            onClick={toggleCopilot}
+            className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 active:scale-95 ${
+              isCopilotOpen
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-800'
+            }`}
+            title="Open Gemini AI Dispatch Copilot & Route Optimizer"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+            <span>AI Copilot</span>
+          </button>
+
+          {/* Add Delivery Button */}
+          {!isViewOnly && onOpenAddDelivery && (
+            <button
+              type="button"
+              onClick={onOpenAddDelivery}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white transition-all cursor-pointer shadow-xs active:scale-95 flex items-center space-x-1.5 shrink-0"
+              title="Create a new delivery ticket"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Delivery</span>
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Collapsible Copilot Drawer */}
+      {isCopilotOpen && (
+        <div className="animate-fade-in">
+          <LogisticsAICopilot
+            deliveries={deliveries}
+            trucks={trucks}
+            currentUser={currentUser}
+            currentTenant={currentTenant}
+            isOpen={true}
+            onClose={toggleCopilot}
+            renderBanner={false}
+            onHighlightDelivery={(deliveryId) => {
+              setSearchQuery(deliveryId);
+              setShowAllUnassigned(true);
+            }}
+          />
+        </div>
+      )}
+
       {/* Rollover Banner Notification */}
       {rolloverNotice && (
-        <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3 text-xs font-mono font-bold flex items-center justify-between shadow-2xs animate-fade-in">
+        <div className="bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-xl p-3 text-xs font-mono font-bold flex items-center justify-between shadow-2xs animate-fade-in">
           <div className="flex items-center space-x-2">
-            <Sparkles className="h-4 w-4 text-amber-600 shrink-0" />
+            <Sparkles className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>{rolloverNotice}</span>
           </div>
           <button 
             type="button" 
             onClick={() => setRolloverNotice(null)}
-            className="text-amber-700 hover:text-amber-900 font-black px-2 cursor-pointer"
+            className="text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-100 font-black px-2 cursor-pointer"
           >
             ✕
           </button>
         </div>
       )}
 
-      {/* Main Board View: Week View vs Day View */}
       {viewMode === 'week' ? (
         renderWeekView()
       ) : (
         <>
-          {/* Dispatch Board Controls Bar: Store Filter, Date Picker, AM/PM Shift Filter */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3 font-sans">
-        
-        {/* Row 1: Store & DC Selection (Filters BOTH Trucks and Deliveries) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-          <div className="flex items-center space-x-2">
-            <MapPin className="h-4 w-4 text-amber-500 shrink-0" />
-            <span className="text-xs font-black font-mono text-slate-700 uppercase tracking-wider">
-              STORE / DC FILTER:
-            </span>
-            <span className="text-[10px] text-slate-400 font-mono hidden md:inline">
-              (Filters both Fleet Vehicles & Freight Pool)
-            </span>
-          </div>
-
-          <div className="flex items-center space-x-1.5 overflow-x-auto touch-pan-x pb-1 sm:pb-0 scrollbar-none w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setSelectedStoreFilter('ALL')}
-              className={`px-3 py-1.5 min-h-[34px] rounded-full text-[10px] font-black font-mono uppercase transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
-                selectedStoreFilter === 'ALL'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200'
-              }`}
-            >
-              ALL STORES ({tenantStores.length || 4})
-            </button>
-            {tenantStores.map(store => (
+          {/* Tier 2: Streamlined Dispatch Filter & Search Ribbon */}
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-2xs flex flex-wrap lg:flex-nowrap items-center justify-between gap-3 text-xs">
+        {/* Depot / Store Filter */}
+        <div className="flex items-center space-x-1.5 overflow-x-auto touch-pan-x scrollbar-none shrink-0 max-w-full">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center space-x-1 mr-1 shrink-0">
+            <MapPin className="h-3 w-3 text-amber-500" />
+            <span>Store:</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedStoreFilter('ALL')}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-bold font-mono transition-all cursor-pointer whitespace-nowrap ${
+              selectedStoreFilter === 'ALL'
+                ? 'bg-slate-900 dark:bg-blue-600 text-white shadow-2xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            All Stores ({tenantStores.length || 4})
+          </button>
+          {tenantStores.map(store => {
+            const shortName = store.name.replace(/^RONA\s+/i, '');
+            const isSelected = selectedStoreFilter.toUpperCase() === store.name.toUpperCase();
+            return (
               <button
                 key={store.id}
                 type="button"
                 onClick={() => setSelectedStoreFilter(store.name)}
-                className={`px-3 py-1.5 min-h-[34px] rounded-full text-[10px] font-black font-mono uppercase transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
-                  selectedStoreFilter.toUpperCase() === store.name.toUpperCase()
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200'
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold font-mono transition-all cursor-pointer whitespace-nowrap ${
+                  isSelected
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
+                title={store.name}
               >
-                {store.name}
+                {shortName}
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
 
-        {/* Row 2: Date Selector (Multi-Day Loading) & Shift Filter (AM/PM) */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          
-          {/* Date Selector Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center space-x-1.5 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-xl">
-              <Calendar className="h-4 w-4 text-blue-600 shrink-0" />
-              <span className="text-[11px] font-bold font-mono text-slate-700 uppercase">
-                LOAD DATE:
-              </span>
-            </div>
+        <div className="hidden lg:block h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
 
-            {/* Date Nav Buttons */}
-            <div className="flex items-center space-x-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
-              <button
-                type="button"
-                onClick={handlePrevDay}
-                className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors"
-                title="Previous Day"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => {
-                  setSelectedDate(e.target.value);
-                  setShowAllDates(false);
-                }}
-                className="bg-transparent text-xs font-bold font-mono text-slate-900 focus:outline-none cursor-pointer px-1"
-              />
-
-              <button
-                type="button"
-                onClick={handleNextDay}
-                className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors"
-                title="Next Day"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-
+        {/* Date Navigator */}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex items-center space-x-0.5 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <button
               type="button"
-              onClick={handleToday}
-              className="px-2.5 py-1 rounded-xl text-xs font-bold font-mono bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors cursor-pointer"
+              onClick={handlePrevDay}
+              className="p-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded cursor-pointer"
+              title="Previous Day"
             >
-              Today
+              <ChevronLeft className="h-3.5 w-3.5" />
             </button>
 
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => {
+                setSelectedDate(e.target.value);
+                setShowAllDates(false);
+              }}
+              className="bg-transparent text-[11px] font-bold font-mono text-slate-900 dark:text-slate-100 focus:outline-none cursor-pointer px-1 w-28"
+            />
+
             <button
               type="button"
-              onClick={() => setShowAllDates(!showAllDates)}
-              className={`px-3 py-1 rounded-xl text-xs font-bold font-mono transition-all cursor-pointer ${
-                showAllDates
-                  ? 'bg-amber-500 text-slate-950 shadow-xs font-black'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+              onClick={handleNextDay}
+              className="p-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded cursor-pointer"
+              title="Next Day"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToday}
+            className="px-2 py-1 rounded-md text-[11px] font-bold font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+          >
+            Today
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAllDates(!showAllDates)}
+            className={`px-2 py-1 rounded-md text-[11px] font-bold font-mono transition-all cursor-pointer ${
+              showAllDates
+                ? 'bg-amber-500 text-slate-950 font-black shadow-2xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            {showAllDates ? '★ All Dates' : 'All Dates'}
+          </button>
+
+          <span className="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 px-2 py-0.5 rounded-md hidden xl:inline">
+            {formattedDateLabel}
+          </span>
+        </div>
+
+        <div className="hidden lg:block h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+
+        {/* Shift Filter */}
+        <div className="flex items-center space-x-1 shrink-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 hidden sm:inline mr-1">
+            Shift:
+          </span>
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
+            <button
+              type="button"
+              onClick={() => setSelectedShiftFilter('ALL')}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono transition-all cursor-pointer ${
+                selectedShiftFilter === 'ALL'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {showAllDates ? '★ Showing All Dates' : 'Show All Dates'}
+              All
             </button>
-
-            <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-xl">
-              {formattedDateLabel}
-            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedShiftFilter('AM')}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono transition-all cursor-pointer flex items-center space-x-1 ${
+                selectedShiftFilter === 'AM'
+                  ? 'bg-amber-500 text-slate-950 font-black shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Sun className="h-3 w-3 text-amber-900" />
+              <span>AM</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedShiftFilter('PM')}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono transition-all cursor-pointer flex items-center space-x-1 ${
+                selectedShiftFilter === 'PM'
+                  ? 'bg-blue-600 text-white font-black shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Moon className="h-3 w-3 text-blue-200" />
+              <span>PM</span>
+            </button>
           </div>
-
-          {/* AM/PM Shift Filter Buttons */}
-          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
-            <span className="text-xs font-bold font-mono text-slate-500 uppercase tracking-wider shrink-0 flex items-center space-x-1">
-              <Clock className="h-3.5 w-3.5 text-slate-400" />
-              <span>SHIFT:</span>
-            </span>
-
-            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 w-full sm:w-auto overflow-x-auto touch-pan-x scrollbar-none">
-              <button
-                type="button"
-                onClick={() => setSelectedShiftFilter('ALL')}
-                className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-bold font-mono transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
-                  selectedShiftFilter === 'ALL'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ALL SHIFTS
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedShiftFilter('AM')}
-                className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-bold font-mono transition-all cursor-pointer flex items-center space-x-1 whitespace-nowrap active:scale-95 ${
-                  selectedShiftFilter === 'AM'
-                    ? 'bg-amber-500 text-slate-950 shadow-xs font-black'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Sun className="h-3.5 w-3.5 text-amber-900" />
-                <span>AM MORNING</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedShiftFilter('PM')}
-                className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-bold font-mono transition-all cursor-pointer flex items-center space-x-1 whitespace-nowrap active:scale-95 ${
-                  selectedShiftFilter === 'PM'
-                    ? 'bg-blue-600 text-white shadow-xs font-black'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Moon className="h-3.5 w-3.5 text-blue-200" />
-                <span>PM AFTERNOON</span>
-              </button>
-            </div>
-          </div>
-
         </div>
 
+        <div className="hidden lg:block h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+
+        {/* Integrated Quick Search */}
+        <div className="relative flex-1 min-w-[170px] max-w-xs shrink-0">
+          <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search freight, ticket, customer..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700/80 pl-8 pr-7 py-1 text-xs rounded-lg text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono shadow-2xs"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2 top-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs cursor-pointer p-0.5"
+              title="Clear search"
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Main Grid: Left = Registered Trucks, Right = Unassigned Deliveries */}
@@ -2138,30 +2224,26 @@ export default function DragDropFreightBoard({
         </div>
 
         {/* RIGHT COLUMN: UNASSIGNED DELIVERIES (5 cols) */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="lg:col-span-5 space-y-3">
           
-          {/* Header & Quick Search */}
-          <div className="space-y-3">
+          {/* Header */}
+          <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black text-slate-600 uppercase tracking-widest font-mono flex items-center space-x-2">
+              <h3 className="text-xs font-black text-slate-600 dark:text-slate-400 uppercase tracking-widest font-mono flex items-center space-x-2">
                 <Package className="h-4 w-4 text-amber-500" />
                 <span>UNASSIGNED DELIVERIES ({unassignedDeliveries.length})</span>
               </h3>
-              <span className="text-[10px] text-slate-400 font-mono">
-                {selectedShiftFilter !== 'ALL' ? `${selectedShiftFilter} Shift` : 'All Shifts'}
-              </span>
-            </div>
-
-            {/* Quick Search */}
-            <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search ticket, customer or address..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white border border-slate-200 pl-9 pr-3 py-1.5 text-xs rounded-xl font-mono text-slate-800 placeholder-slate-400 focus:outline-none focus:border-amber-500 shadow-2xs"
-              />
+              <div className="flex items-center space-x-2">
+                {searchQuery && (
+                  <span className="text-[10px] font-mono text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900 px-1.5 py-0.5 rounded flex items-center gap-1">
+                    <span>Searching: "{searchQuery}"</span>
+                    <button type="button" onClick={() => setSearchQuery('')} className="hover:text-blue-800 dark:hover:text-blue-200 cursor-pointer">✕</button>
+                  </span>
+                )}
+                <span className="text-[10px] text-slate-400 font-mono">
+                  {selectedShiftFilter !== 'ALL' ? `${selectedShiftFilter} Shift` : 'All Shifts'}
+                </span>
+              </div>
             </div>
 
             {/* Unassigned Pool Override Banner */}
@@ -2257,6 +2339,8 @@ export default function DragDropFreightBoard({
                             onViewPodPhotos={(d) => setPreviewPodDelivery(d)}
                             isBeingDragged={draggedDeliveryId === delivery.id}
                             isViewOnly={isViewOnly}
+                            branches={branches}
+                            currentTenant={currentTenant}
                           />
                         ))}
                       </div>
@@ -2314,6 +2398,8 @@ export default function DragDropFreightBoard({
                             onViewPodPhotos={(d) => setPreviewPodDelivery(d)}
                             isBeingDragged={draggedDeliveryId === delivery.id}
                             isViewOnly={isViewOnly}
+                            branches={branches}
+                            currentTenant={currentTenant}
                           />
                         ))}
                       </div>
@@ -2847,7 +2933,9 @@ function UnassignedDeliveryCard({
   onViewDocument,
   onViewPodPhotos,
   isBeingDragged,
-  isViewOnly = false
+  isViewOnly = false,
+  branches = [],
+  currentTenant
 }: {
   delivery: DeliveryRecord;
   onDragStart: (e: React.DragEvent, id: string) => void;
@@ -2858,6 +2946,8 @@ function UnassignedDeliveryCard({
   onViewPodPhotos?: (delivery: DeliveryRecord) => void;
   isBeingDragged: boolean;
   isViewOnly?: boolean;
+  branches?: Branch[];
+  currentTenant?: Tenant | null;
 }) {
   const weightLbs = parseDeliveryWeightLbs(delivery);
   const isUrgent = delivery.deliveryCategory === 'Pro' || delivery.destinationNotes?.toLowerCase().includes('urgent') || delivery.destinationNotes?.toLowerCase().includes('priority');
