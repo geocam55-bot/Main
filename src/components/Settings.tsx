@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner@2.0.3';
-import { ThemeSelector } from './ThemeSelector';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { ProjectWizardSettings } from './ProjectWizardSettings';
 import { DataDiagnostic } from './DataDiagnostic';
@@ -257,7 +256,7 @@ function ThemeModeCard() {
         <p className="text-xs text-muted-foreground mt-3">
           {themeMode === 'system'
             ? `Currently following your OS preference (${theme.isDark ? 'Dark' : 'Light'} mode active).`
-            : `You can also quickly toggle Light & Dark anytime from your profile menu in the top-right bar, or explore palettes in the Appearance tab.`}
+            : `You can also quickly toggle Light & Dark anytime from your profile menu in the top-right bar.`}
         </p>
       </CardContent>
     </Card>
@@ -1229,8 +1228,7 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
   };
 
   const handleSaveAppearanceSettings = () => {
-    // Theme is already auto-saved by ThemeSelector, but we can add more settings here
-    toast.success('Appearance settings saved! Theme changes are applied automatically.');
+    toast.success('Appearance settings saved!');
   };
 
   const handleResetModuleHelpTours = () => {
@@ -2493,11 +2491,6 @@ export function Settings({ user, organization, onUserUpdate, onOrganizationUpdat
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="space-y-2">
-                <Label>Theme</Label>
-                <p className="text-sm text-muted-foreground">Choose your preferred theme</p>
-                <ThemeSelector />
-              </div>
               <div className="space-y-2">
                 <Label>Language</Label>
                 <p className="text-sm text-muted-foreground">Select your preferred language</p>
